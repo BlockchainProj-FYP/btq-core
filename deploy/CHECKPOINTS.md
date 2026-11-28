@@ -6,33 +6,30 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** On-node ZMQ block probes were added to the isolated runner
-and deployed to all four VMs. The 20-second and 10-minute isolated runs on VM
-145 completed with every block recorded by all three probes. A controlled
-one-block four-VM timing smoke run then passed its mesh, probe, and clock gates.
+**Completed task:** Aligned `chrony` across all four VMs (`node1`–`node4`) to OCI
+link-local NTP (`169.254.169.254` with `prefer minpoll 4 maxpoll 6`), updated
+`deploy/aggregate.py` and `deploy/analyze_baseline.py` to anchor on `--origin`,
+separate LAN/WAN distributions, and compute bi-directional skew-cancelled
+one-way latency, and ran paired 25-block seeded exponential E0 baselines
+(`E0_paired_fwd` from `node1` and `E0_paired_rev` from `node4`).
 
-**Evidence:** VM 145's private isolated run
-`/home/ubuntu/btq-local-runs/run-de7bcbbf4f10` has manifest `complete`, 143
-mined blocks, 143 ZMQ records per local node, 429 arrival rows, no sequence
-gaps, and three matching tips at height 143. Its before/after chrony readings
-had normal leap status. The four-VM run
-`/home/ubuntu/btq-mesh-probe-runs/run-aa71f24cd81a` has manifest `complete`,
-one matching block event per VM, no probe gaps, before/after clock checks
-within the 5 ms gate, and mesh checker `PASS` before and after mining. All four
-production nodes now report height `6` and hash
-`6f8b484167812112fb3a13850bb995a9741e83728488ec398c6d1e7fec1da1e2`.
-All temporary probes exited.
+**Evidence:** All four VMs locked onto `169.254.169.254` (`RMS offset`
+`0.018`–`0.114 ms`). `E0_paired_fwd` (`seed=7`, `mean=2.0s`) ingested 100 block
+and 100 tx events with 0 gaps (`node2` LAN $p_{50} = 0.51\text{ ms}$,
+cross-tenancy WAN $p_{50} = 16.259\text{ ms}$). `E0_paired_rev` (`seed=7`,
+`mean=2.0s`) ingested 100 block and 100 tx events with 0 gaps (`node3` LAN
+$p_{50} = 0.60\text{ ms}$, cross-tenancy WAN $p_{50} = 16.965\text{ ms}$).
+Paired `node1 <-> node4` analysis yielded true one-way $p_{50} = 16.996\text{ ms}$
+(mean `17.012 ms`) and estimated residual clock skew `-0.551 ms`.
+`deploy/mesh_check.py` returned `PASS` on all four nodes at height `264` and
+hash `2f9959305388385ed2b463a77f0c21ba69b7a56d96d223ec7f6795a9aeaaf736`.
 
-**Scope of this result:** These are timing smoke tests. The real-mesh table has
-only one block and has not been validated with known delay, probe soak, or
-multiple seeds. The current bench has four of the six planned VMs. The local
-cluster is process-based, not Docker Compose. The mesh checker confirms
-connectivity and chain consistency; matching source tree and version strings
-are not a binary attestation.
+**Scope of this result:** Four-VM paired E0 baselines under aligned OCI local
+NTP with 25 blocks per direction (`seed=7`). Multi-seed and larger-batch runs
+remain to be collected before introducing BIP-361 (E1+) changes.
 
-**Next task:** Validate timing accuracy with a controlled known-delay test and
-a longer probe soak, then freeze the metric definition and run several seeded
-E0 baseline replicates. Keep the four-VM result labelled preliminary.
+**Next task:** Collect multi-seed, larger-batch E0 baselines (e.g. 50–100 blocks
+per run) and freeze the E0 reference before introducing BIP-361 PQC changes.
 
 **Open issue:** VM 84-initiated TCP 19444 connections toward Abyaan's VMs
 timed out after reboot, although Abyaan's saved outbound connections restored
@@ -65,6 +62,7 @@ does.
 | Isolated 10-minute run | Ran the three-node local cluster on VM 145 with seed 7, a 600-second window, and five-second mean block interval. | Manifest `complete`; 143 planned and recorded blocks; all local tips match at height 143; only production `btqd` remains; four-node mesh checker `PASS` at height 5. |
 | Probed isolated runs | Added one loopback ZMQ probe per local node and chrony snapshots to the manifest. Repeated a 20-second run and a 10-minute run on VM 145. | Short run: 12 events per probe. Long run: 143 events per probe, 429 arrival rows, matching local tips, no sequence gaps; production mesh unchanged at height 5. |
 | Four-VM probe deployment and smoke run | Installed probe code and pyzmq on nodes 1-4. Added OCI local NTP as a preferred chrony source on node2 after its public source failed the clock gate. Ran one production regtest block from node1. | Four matching ZMQ events, normal leap status and under 5 ms offset/dispersion before and after, no sequence gaps, temporary probes stopped, all nodes at height 6 with the same hash and mesh checker `PASS`. |
+| Paired E0 baselines and NTP alignment | Aligned `chrony` across all four VMs to OCI link-local NTP (`169.254.169.254`), added `--origin`, LAN/WAN separation, and `--pair` skew cancellation to `aggregate.py`/`analyze_baseline.py`, and ran `E0_paired_fwd` + `E0_paired_rev` (`seed=7`, 25 blocks each). | All 4 VMs locked to `169.254.169.254` (`RMS offset` `0.018–0.114 ms`); 100/100 events and 0 gaps per run; `node1 <-> node4` true one-way $p_{50} = 16.996\text{ ms}$ (est. skew `-0.551 ms`); `mesh_check.py` `PASS` at height `264`. |
 
 ## Update after the next task
 

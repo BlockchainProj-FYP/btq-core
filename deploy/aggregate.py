@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+"""Fetch node probe JSONL logs and ingest them into metrics.sqlite."""
+
+import argparse
 import glob
 import json
 import os
@@ -14,6 +17,7 @@ REMOTE_NODES = {
     "node3": "130.210.56.76",
     "node4": "132.226.188.199",
 }
+
 
 def setup_db(conn):
     cur = conn.cursor()
@@ -39,23 +43,57 @@ def setup_db(conn):
         PRIMARY KEY (tx_id, node_id, run_id)
     )
     """)
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS runs (
+        run_id TEXT PRIMARY KEY,
+        origin_node TEXT,
+        seed INTEGER,
+        mean_interval_s REAL,
+        git_revision TEXT
+    )
+    """)
     conn.commit()
+
+
+def git_revision():
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        return res.stdout.strip() if res.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
 
 def fetch_logs():
     os.makedirs(LOG_DIR, exist_ok=True)
     if os.path.exists("/home/ubuntu/node1_probe.jsonl"):
-        subprocess.run(["cp", "/home/ubuntu/node1_probe.jsonl", f"{LOG_DIR}/node1_probe.jsonl"], check=True)
-    
+        subprocess.run(
+            ["cp", "/home/ubuntu/node1_probe.jsonl", f"{LOG_DIR}/node1_probe.jsonl"],
+            check=True,
+        )
+
     for node_id, ip in REMOTE_NODES.items():
         dest = f"{LOG_DIR}/{node_id}_probe.jsonl"
-        cmd = ["scp", "-o", "BatchMode=yes", f"ubuntu@{ip}:/home/ubuntu/{node_id}_probe.jsonl", dest]
+        cmd = [
+            "scp",
+            "-o",
+            "BatchMode=yes",
+            f"ubuntu@{ip}:/home/ubuntu/{node_id}_probe.jsonl",
+            dest,
+        ]
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if res.returncode == 0:
             print(f"Fetched {node_id} log from {ip}")
         else:
             print(f"Warning: Failed to fetch log from {node_id} ({ip}): {res.stderr.decode().strip()}")
 
-def ingest(run_id):
+
+def ingest(run_id, origin=None, seed=None, mean_interval=None):
     conn = sqlite3.connect(DB_PATH)
     setup_db(conn)
     cur = conn.cursor()
@@ -81,33 +119,70 @@ def ingest(run_id):
 
     cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
     cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
+    cur.execute(
+        "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision) VALUES (?, ?, ?, ?, ?)",
+        (run_id, origin, seed, mean_interval, git_revision()),
+    )
     conn.commit()
     print(f"\nIngested {len(block_rows)} block records and {len(tx_rows)} tx records into {DB_PATH}")
 
-    print(f"\n--- Propagation Latencies for run_id: '{run_id}' ---")
-    query = """
-    WITH min_times AS (
-        SELECT block_id, MIN(t_ns) AS min_t
-        FROM block_events
-        WHERE run_id = ?
-        GROUP BY block_id
-    )
-    SELECT 
-        b.block_id,
-        b.node_id,
-        ROUND((b.t_ns - m.min_t) / 1e6, 3) AS delta_ms
-    FROM block_events b
-    JOIN min_times m ON b.block_id = m.block_id
-    WHERE b.run_id = ?
-    ORDER BY b.block_id, delta_ms ASC;
-    """
-    rows = cur.execute(query, (run_id, run_id)).fetchall()
+    anchor_label = f"origin={origin}" if origin else "anchor=MIN(t_ns)"
+    print(f"\n--- Propagation Latencies for run_id: '{run_id}' ({anchor_label}) ---")
+    if origin:
+        query = """
+        WITH anchor_times AS (
+            SELECT block_id, t_ns AS anchor_t
+            FROM block_events
+            WHERE run_id = ? AND node_id = ?
+        )
+        SELECT
+            b.block_id,
+            b.node_id,
+            ROUND((b.t_ns - a.anchor_t) / 1e6, 3) AS delta_ms
+        FROM block_events b
+        JOIN anchor_times a ON b.block_id = a.block_id
+        WHERE b.run_id = ?
+        ORDER BY b.block_id, delta_ms ASC;
+        """
+        rows = cur.execute(query, (run_id, origin, run_id)).fetchall()
+    else:
+        query = """
+        WITH min_times AS (
+            SELECT block_id, MIN(t_ns) AS min_t
+            FROM block_events
+            WHERE run_id = ?
+            GROUP BY block_id
+        )
+        SELECT
+            b.block_id,
+            b.node_id,
+            ROUND((b.t_ns - m.min_t) / 1e6, 3) AS delta_ms
+        FROM block_events b
+        JOIN min_times m ON b.block_id = m.block_id
+        WHERE b.run_id = ?
+        ORDER BY b.block_id, delta_ms ASC;
+        """
+        rows = cur.execute(query, (run_id, run_id)).fetchall()
+
     for block_id, node, delta in rows:
         print(f"Block: {block_id[:16]}... | Node: {node:5s} | Delta: {delta:8.3f} ms")
 
     conn.close()
 
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_id", nargs="?", default="E0_initial", help="Unique run identifier")
+    parser.add_argument("--origin", help="Mining origin node (e.g. node1); defaults to MIN(t_ns) anchor")
+    parser.add_argument("--seed", type=int, help="Random seed used for block schedule")
+    parser.add_argument("--mean-interval", type=float, help="Mean block interval in seconds")
+    parser.add_argument("--skip-fetch", action="store_true", help="Ingest existing logs without SCP")
+    args = parser.parse_args()
+
+    if not args.skip_fetch:
+        fetch_logs()
+    ingest(args.run_id, origin=args.origin, seed=args.seed, mean_interval=args.mean_interval)
+
+
 if __name__ == "__main__":
-    current_run = sys.argv[1] if len(sys.argv) > 1 else "E0_initial"
-    fetch_logs()
-    ingest(current_run)
+    main()

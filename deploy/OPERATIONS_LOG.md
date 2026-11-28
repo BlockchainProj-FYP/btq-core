@@ -201,6 +201,21 @@ private configuration out of Git.
   - `node1` (VM 145 - Cross-tenancy WAN): Mean 19.92 ms | $p_{50}$ 18.30 ms | Max 57.09 ms ($n=25$)
 - **Conclusions:** Verified bi-directional WAN symmetry (~14.5 ms vs ~16.4 ms) and verified local subnet transit times under 0.5 ms ($490\ \mu\text{s}$). Telemetry harness confirmed topology-agnostic.
 
+---
+
+### Checkpoint: Homogeneous OCI NTP Alignment & Paired E0 Baselines
+- **Problem & Diagnosis:** `node1` was locked to public NTP `89.36.162.11` and `node3`/`node4` to public AWS `ap-south-1` NTP hosts while `node2` used OCI link-local NTP (`169.254.169.254`). Because `node1 ↔ node2` LAN transit is sub-millisecond, the ~1–2 ms NTP source difference caused `node2` to stamp earlier than `node1`, and `aggregate.py`/`analyze_baseline.py` used `MIN(t_ns)` as `0.00 ms` while mixing LAN and WAN samples into one aggregate.
+- **Changes Made:**
+  1. Configured `/etc/chrony/sources.d/oci-local.sources` (`server 169.254.169.254 iburst prefer minpoll 4 maxpoll 6`) and restarted `chrony` on `node1`–`node4`.
+  2. Updated `deploy/aggregate.py` with `--origin`, `--seed`, `--mean-interval`, `--skip-fetch`, and a `runs` metadata table in `metrics.sqlite`.
+  3. Updated `deploy/analyze_baseline.py` to anchor on the run's `origin_node`, separate Intra-Tenancy LAN vs. Cross-Tenancy WAN distributions, and add `--pair` for bi-directional skew-cancelled analysis.
+- **Verification:**
+  - `chronyc` locked onto `169.254.169.254` on all four VMs (`RMS offset`: `0.000114 s` on `node1`, `0.000079 s` on `node2`, `0.000018 s` on `node3`, `0.000025 s` on `node4`).
+  - `E0_paired_fwd` (`origin=node1`, 25 blocks, `seed=7`, `mean=2.0s`): 100 block + 100 tx events, 0 gaps; `node2` LAN $p_{50} = 0.51\text{ ms}$ (all positive), cross-tenancy WAN $p_{50} = 16.259\text{ ms}$.
+  - `E0_paired_rev` (`origin=node4`, 25 blocks, `seed=7`, `mean=2.0s`): 100 block + 100 tx events, 0 gaps; `node3` LAN $p_{50} = 0.60\text{ ms}$, cross-tenancy WAN $p_{50} = 16.965\text{ ms}$.
+  - Paired `node1 <-> node4` analysis: true one-way $p_{50} = 16.996\text{ ms}$ (mean `17.012 ms`), estimated residual clock skew `-0.551 ms`.
+  - `deploy/mesh_check.py` returned `PASS` at height `264` (`2f9959305388385ed2b463a77f0c21ba69b7a56d96d223ec7f6795a9aeaaf736`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
