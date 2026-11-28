@@ -14,7 +14,7 @@ import time
 
 import yaml
 
-from tx_workload import TxGenerator
+from tx_workload import ALL_ADDR_TYPES, TxGenerator
 
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = Path(__file__).with_name("addressing.yaml")
@@ -137,7 +137,7 @@ def main():
     parser.add_argument("--seed", type=int, default=7, help="RNG seed for block and tx schedules")
     parser.add_argument("--mean-interval", type=float, default=1.0, help="Mean block interval in seconds")
     parser.add_argument("--tx-rate", type=float, default=0.0, help="Mean transactions/sec across all nodes (0=empty)")
-    parser.add_argument("--tx-type", choices=["bech32", "p2mr"], default="bech32", help="Transaction address type")
+    parser.add_argument("--tx-type", choices=ALL_ADDR_TYPES, default="mixed", help="Transaction address profile")
     parser.add_argument("--clock-gate-ms", type=float, default=2.5, help="Max clock offset/dispersion in ms")
     parser.add_argument("--address", default=DEFAULT_ADDR, help="Regtest mining address")
     args = parser.parse_args()

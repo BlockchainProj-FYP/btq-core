@@ -259,6 +259,16 @@ private configuration out of Git.
   3. Restarted `btqd.service` across `node1`–`node4`.
 - **Verification:** `deploy/mesh_check.py` returned `PASS` across all four VMs at height `605`, hash `37889982ad8574bbd008a82a5c36ab76bf25d560a5152d341517f28796f51c20`, `source_tree=b6d4887fc3d7`, `binary=BTQ Core version v0.6.0`, and `unique_peers=3`.
 
+---
+
+### Checkpoint: Mainnet-Sampled Mixed Classical Workload (`E1_mixed_smoke`)
+- **Changes Made:**
+  1. Added `deploy/sample_mainnet.py` to sample Bitcoin mainnet blocks (`mempool.space/api`) and write `deploy/workload_profile.yaml` (`blocks 977982–977996`, `1,271` non-coinbase txs).
+  2. Updated `deploy/tx_workload.py` and `deploy/run_telemetry.py` to support `--tx-type mixed` (`bech32`, `bech32m`, `p2sh-segwit`, `legacy`) and multi-input/multi-output shapes (`1in_2out`, `1in_1out`, `batch_payout`, `2in_2out`, `consolidation`, `2in_1out`, `multi_in_out`).
+- **Verification:**
+  - `deploy/tx_workload.py setup --utxos-per-node 150 --amount 0.02 --addr-type mixed` topped up mixed UTXOs across `node1`–`node4` (`151–156` confirmed UTXOs per node).
+  - `deploy/run_telemetry.py E1_mixed_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type mixed --clock-gate-ms 2.5` sent `64` multi-shape txs (`0` errors), ingested `60` block events, `15` `block_stats` rows (`Avg Tx: 4.27`, `Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), and `409` `tx_events` (`0` gaps; WAN block $p_{50} = 45.944\text{ ms}$, `hashtx` $p_{50} = 49.216\text{ ms}$).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

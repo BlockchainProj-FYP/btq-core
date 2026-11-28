@@ -1,0 +1,47 @@
+source:
+  provider: mempool.space API
+  block_height_min: 977982
+  block_height_max: 977996
+  blocks_sampled: 15
+  pages_per_block: 4
+  transactions_sampled: 1271
+raw_counts:
+  input_scripts:
+    v0_p2wpkh: 1559
+    v0_p2wsh: 97
+    v1_p2tr: 125
+    p2sh: 73
+    p2pkh: 45
+  output_scripts:
+    v0_p2wpkh: 1619
+    p2pkh: 134
+    v0_p2wsh: 62
+    v1_p2tr: 170
+    op_return: 530
+    p2sh: 115
+  tx_shapes:
+    1in_1out: 197
+    batch_payout: 90
+    1in_2out: 783
+    2in_2out: 87
+    consolidation: 78
+    multi_in_out: 12
+    2in_1out: 24
+address_weights:
+  bech32: 0.8651
+  bech32m: 0.0694
+  p2sh-segwit: 0.0405
+  legacy: 0.025
+output_address_weights:
+  bech32: 0.7944
+  bech32m: 0.0834
+  legacy: 0.0658
+  p2sh-segwit: 0.0564
+tx_shape_weights:
+  1in_2out: 0.6161
+  1in_1out: 0.155
+  batch_payout: 0.0708
+  2in_2out: 0.0685
+  consolidation: 0.0614
+  2in_1out: 0.0189
+  multi_in_out: 0.0094
