@@ -250,6 +250,15 @@ private configuration out of Git.
   - `deploy/tx_workload.py setup --utxos-per-node 100 --amount 0.02 --addr-type bech32` funded 400 confirmed `bech32` UTXOs (`100` / `2.00 BTQ` per node).
   - `deploy/run_telemetry.py E1_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type bech32 --clock-gate-ms 2.5` completed with `67` txs sent (`0` errors), `60` block events (`node1=5, node2=6, node3=2, node4=2`), `15` `block_stats` rows (`Avg Tx: 4.67`, `Avg Size: 953.3 B`, `Avg Weight: 8718.3 WU`), `412` `tx_events` (`0` gaps), WAN block $p_{50} = 46.466\text{ ms}$, and `hashtx` $p_{50} = 48.267\text{ ms}$.
 
+---
+
+### Checkpoint: Four-VM Upgrade to `v0.6.0` (Dilithium5 / ML-DSA-87)
+- **Changes Made:**
+  1. Rebased `deploy/README.md` (`9a3f81988`) onto `origin/master` (`ff0e695e9`, merging `btq-ag/master` `release/v0.6.0-testnet`) and fast-forwarded `node2`–`node4`.
+  2. Rebuilt `src/btqd` and `src/btq-cli` on all four VMs using `make -j4 -C src btqd btq-cli` (an initial top-level `make -j4 src/btqd src/btq-cli` hit an Automake `.deps/*.Tpo` parallel race on `crypto/dilithium/ref/polyvec.lo`).
+  3. Restarted `btqd.service` across `node1`–`node4`.
+- **Verification:** `deploy/mesh_check.py` returned `PASS` across all four VMs at height `605`, hash `37889982ad8574bbd008a82a5c36ab76bf25d560a5152d341517f28796f51c20`, `source_tree=b6d4887fc3d7`, `binary=BTQ Core version v0.6.0`, and `unique_peers=3`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

@@ -6,30 +6,24 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Built `deploy/tx_workload.py` (UTXO fan-out setup +
-multi-node 1-in/1-out Poisson transaction generator), added multi-miner
-(`--origin all` with `block_origins` per-block anchoring) and `--tx-rate` /
-`--tx-type` support to `deploy/run_telemetry.py`, `deploy/aggregate.py`, and
-`deploy/analyze_baseline.py`, funded `txbench` wallets with 100 confirmed
-`bech32` UTXOs per node (`node1`–`node4`), and verified an `E1_smoke`
-multi-miner, multi-sender classical transaction run.
+**Completed task:** Updated `deploy/README.md` with the new telemetry tooling,
+rebased onto `origin/master` (`ff0e695e9`, `btq-ag` `release/v0.6.0-testnet`
+Dilithium5 / ML-DSA-87 upgrade), rebuilt `btqd` and `btq-cli` on all four
+VMs (`node1`–`node4`), and restarted all four `btqd` services.
 
-**Evidence:** `deploy/tx_workload.py setup --utxos-per-node 100 --amount 0.02 --addr-type bech32`
-funded 400 confirmed `bech32` UTXOs (`2.00 BTQ` per node) across `node1`–`node4`.
-`E1_smoke` (`--origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type bech32`)
-passed pre/post `chronyc` (`< 2.5 ms`) and `mesh_check.py`, sending 67 txs with
-`0` errors and ingesting 60 block events (`node1=5, node2=6, node3=2, node4=2`),
-15 `block_stats` rows (`Avg Tx: 4.67`, `Avg Size: 953.3 B`,
-`Avg Weight: 8718.3 WU`), and 412 `tx_events` with `0` ZMQ gaps. Cross-tenancy
-WAN block $p_{50}$ was `46.466 ms` and `hashtx` $p_{50}$ was `48.267 ms`.
+**Evidence:** All four VMs fast-forwarded cleanly and built `BTQ Core version
+v0.6.0` (`make -j4 -C src btqd btq-cli`). After restarting `btqd` via systemd,
+`deploy/mesh_check.py` returned `PASS` across all four nodes at height `605`,
+hash `37889982ad8574bbd008a82a5c36ab76bf25d560a5152d341517f28796f51c20`,
+`source_tree=b6d4887fc3d7`, `binary=BTQ Core version v0.6.0`, and
+`unique_peers=3`.
 
-**Scope of this result:** Smoke verification of the multi-miner, multi-sender
-classical workload harness (`E1_smoke`). Full multi-seed E1 baselines and
-P2MR/Dilithium (`E2`) runs are next.
+**Scope of this result:** Four-VM mesh upgraded cleanly to `v0.6.0` (Dilithium5)
+with existing regtest chain height `605` preserved.
 
 **Next task:** Run multi-seed Condition E1 baselines (classical `bech32` load),
-then fan out `p2mr` UTXOs and run Condition E2 (`--tx-type p2mr`) to compare
-Dilithium P2MR propagation and validation overhead against E1.
+then fan out `p2mr` (Dilithium5) UTXOs and run Condition E2 (`--tx-type p2mr`)
+to compare Dilithium5 P2MR propagation and validation overhead against E1.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -64,6 +58,7 @@ operator.
 | Multi-seed E0 freeze and open-item closure | Added `deploy/run_telemetry.py`, ran 3-seed paired E0 baselines (`E0_v2_s{7,11,19}_{fwd,rev}`, 50 blocks each), tested VM 84 outbound TCP `19444`, and closed open testbed items. | 1,200 block events, 0 gaps; `node1 <-> node4` true one-way $p_{50}$ `16.574–16.901 ms`; VM 84 outbound `19444` timed out (non-blocking); `mesh_check.py` `PASS` at height `564`. |
 | Block-payload and `hashtx` telemetry | Added `block_stats` (`tx_count`, `size`, `weight`) ingestion to `aggregate.py` and Block Payload Summary + `hashtx` propagation percentiles to `analyze_baseline.py`. | `py_compile` passed; `analyze_baseline.py E0_v2_s7_fwd` reported `Unique Txs: 50 | Events: 200 | Gaps: 0`, $p_{50} = 15.341\text{ ms}$. |
 | Multi-miner E1 harness and smoke run | Added `deploy/tx_workload.py`, `--origin all` per-block anchoring, and `--tx-rate`/`--tx-type` orchestration; fanned out 400 `bech32` UTXOs and ran `E1_smoke`. | 67 txs sent (`0` errors); 15 blocks (`Avg Tx: 4.67`, `Avg Weight: 8718.3 WU`), 0 ZMQ gaps; WAN block $p_{50} = 46.466\text{ ms}$, `hashtx` $p_{50} = 48.267\text{ ms}$. |
+| Upgrade 4-VM mesh to `v0.6.0` (Dilithium5) | Rebased `deploy/README.md` onto `ff0e695e9` (`btq-ag` `release/v0.6.0-testnet`), rebuilt `btqd` and `btq-cli` on `node1`–`node4`, and restarted systemd services. | All 4 nodes report `BTQ Core version v0.6.0`, `source_tree=b6d4887fc3d7`, height `605`, `unique_peers=3`, and `mesh_check.py` `PASS`. |
 
 ## Update after the next task
 
