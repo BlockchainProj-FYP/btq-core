@@ -231,6 +231,14 @@ private configuration out of Git.
   - Direct TCP `19444` probes from VM 84 to `node3` (`130.210.56.76:19444`) and `node4` (`132.226.188.199:19444`) timed out; `node3`/`node4` inbound connections continue to maintain the full mesh.
   - `deploy/mesh_check.py` returned `PASS` at height `564` (`277591aa4fbb1d03b75852f115880db5865f752361c9a3b0b2567c9306b846c9`).
 
+---
+
+### Checkpoint: Block Payload & `hashtx` Telemetry Extension
+- **Changes Made:**
+  1. Added `block_stats` table and `fetch_block_stats()` (`btq-cli -regtest getblock <hash> 1`) to `deploy/aggregate.py`.
+  2. Added Block Payload Summary (`tx_count`, `size`, `strippedsize`, `weight`) and `Mempool Tx Propagation (hashtx)` percentile reporting to `deploy/analyze_baseline.py`.
+- **Verification:** `python3 -m py_compile deploy/aggregate.py deploy/analyze_baseline.py` passed, and `python3 deploy/analyze_baseline.py E0_v2_s7_fwd` printed `Unique Txs: 50 | Events: 200 | Gaps: 0` ($p_{50} = 15.341\text{ ms}$, $p_{95} = 16.347\text{ ms}$).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

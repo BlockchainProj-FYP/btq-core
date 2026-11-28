@@ -11,6 +11,7 @@ import sys
 
 DB_PATH = "metrics.sqlite"
 LOG_DIR = "/tmp/experiment_logs"
+CLI_PATH = "/home/ubuntu/btq-core/src/btq-cli"
 
 REMOTE_NODES = {
     "node2": "84.235.244.35",
@@ -52,6 +53,18 @@ def setup_db(conn):
         git_revision TEXT
     )
     """)
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS block_stats (
+        block_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        height INTEGER,
+        tx_count INTEGER,
+        size INTEGER,
+        strippedsize INTEGER,
+        weight INTEGER,
+        PRIMARY KEY (block_id, run_id)
+    )
+    """)
     conn.commit()
 
 
@@ -67,6 +80,36 @@ def git_revision():
         return res.stdout.strip() if res.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+def fetch_block_stats(block_ids, run_id):
+    stats_rows = []
+    if not os.path.exists(CLI_PATH):
+        return stats_rows
+    for block_id in sorted(block_ids):
+        try:
+            res = subprocess.run(
+                [CLI_PATH, "-regtest", "getblock", block_id, "1"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode != 0:
+                continue
+            info = json.loads(res.stdout)
+            stats_rows.append((
+                block_id,
+                run_id,
+                info.get("height"),
+                info.get("nTx"),
+                info.get("size"),
+                info.get("strippedsize"),
+                info.get("weight"),
+            ))
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            continue
+    return stats_rows
 
 
 def fetch_logs():
@@ -100,6 +143,7 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
 
     block_rows = []
     tx_rows = []
+    block_ids = set()
 
     for file_path in glob.glob(f"{LOG_DIR}/node*_probe.jsonl"):
         with open(file_path, "r") as f:
@@ -112,19 +156,26 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
                     row = (d["id"], d["n"], d["t_ns"], d["seq"], 1 if d.get("gap") else 0, run_id)
                     if d.get("topic") == "hashblock":
                         block_rows.append(row)
+                        block_ids.add(d["id"])
                     elif d.get("topic") == "hashtx":
                         tx_rows.append(row)
                 except json.JSONDecodeError:
                     continue
 
+    stats_rows = fetch_block_stats(block_ids, run_id)
+
     cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
     cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
+    cur.executemany("INSERT OR REPLACE INTO block_stats VALUES (?, ?, ?, ?, ?, ?, ?)", stats_rows)
     cur.execute(
         "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision) VALUES (?, ?, ?, ?, ?)",
         (run_id, origin, seed, mean_interval, git_revision()),
     )
     conn.commit()
-    print(f"\nIngested {len(block_rows)} block records and {len(tx_rows)} tx records into {DB_PATH}")
+    print(
+        f"\nIngested {len(block_rows)} block records, {len(tx_rows)} tx records, "
+        f"and {len(stats_rows)} block_stats rows into {DB_PATH}"
+    )
 
     anchor_label = f"origin={origin}" if origin else "anchor=MIN(t_ns)"
     print(f"\n--- Propagation Latencies for run_id: '{run_id}' ({anchor_label}) ---")

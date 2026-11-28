@@ -27,13 +27,16 @@ def percentile(data, pct):
     return data[f] * (c - k) + data[c] * (k - f)
 
 
+def table_exists(cur, name):
+    return cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
 def get_run_origin(cur, run_id, override=None):
     if override:
         return override
-    has_runs = cur.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'"
-    ).fetchone()
-    if not has_runs:
+    if not table_exists(cur, "runs"):
         return None
     row = cur.execute("SELECT origin_node FROM runs WHERE run_id = ?", (run_id,)).fetchone()
     return row[0] if row and row[0] else None
@@ -76,6 +79,63 @@ def fetch_deltas(cur, run_id, origin=None):
     return cur.execute(query, (run_id, run_id)).fetchall()
 
 
+def fetch_tx_summary(cur, run_id):
+    if not table_exists(cur, "tx_events"):
+        return None
+    counts = cur.execute(
+        "SELECT COUNT(DISTINCT tx_id), COUNT(*), COALESCE(SUM(gap), 0) FROM tx_events WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    if not counts or counts[1] == 0:
+        return None
+    deltas = cur.execute(
+        """
+        WITH min_times AS (
+            SELECT tx_id, MIN(t_ns) AS min_t
+            FROM tx_events
+            WHERE run_id = ?
+            GROUP BY tx_id
+        )
+        SELECT (t.t_ns - m.min_t) / 1e6 AS delta_ms
+        FROM tx_events t
+        JOIN min_times m ON t.tx_id = m.tx_id
+        WHERE t.run_id = ?
+        ORDER BY delta_ms ASC;
+        """,
+        (run_id, run_id),
+    ).fetchall()
+    non_origin = [d[0] for d in deltas if d[0] > 0.05]
+    return {
+        "unique_txs": counts[0],
+        "total_events": counts[1],
+        "gaps": counts[2],
+        "deltas": non_origin,
+    }
+
+
+def fetch_block_stats_summary(cur, run_id):
+    if not table_exists(cur, "block_stats"):
+        return None
+    row = cur.execute(
+        """
+        SELECT COUNT(*), AVG(tx_count), AVG(size), AVG(strippedsize), AVG(weight), MAX(weight)
+        FROM block_stats
+        WHERE run_id = ?
+        """,
+        (run_id,),
+    ).fetchone()
+    if not row or row[0] == 0:
+        return None
+    return {
+        "blocks": row[0],
+        "avg_tx": row[1],
+        "avg_size": row[2],
+        "avg_stripped": row[3],
+        "avg_weight": row[4],
+        "max_weight": row[5],
+    }
+
+
 def print_distribution(title, values):
     if not values:
         return
@@ -96,6 +156,8 @@ def analyze(run_id="E0_baseline", origin_override=None):
     cur = conn.cursor()
     origin = get_run_origin(cur, run_id, override=origin_override)
     rows = fetch_deltas(cur, run_id, origin=origin)
+    tx_summary = fetch_tx_summary(cur, run_id)
+    stats_summary = fetch_block_stats_summary(cur, run_id)
     conn.close()
 
     if not rows:
@@ -126,6 +188,14 @@ def analyze(run_id="E0_baseline", origin_override=None):
     print(f" Total block events analyzed: {len(rows)}")
     print("=======================================================\n")
 
+    if stats_summary:
+        print("--- Block Payload Summary ---")
+        print(
+            f"  Blocks: {stats_summary['blocks']} | Avg Tx: {stats_summary['avg_tx']:.2f} | "
+            f"Avg Size: {stats_summary['avg_size']:.1f} B | Avg Stripped: {stats_summary['avg_stripped']:.1f} B | "
+            f"Avg Weight: {stats_summary['avg_weight']:.1f} WU (Max: {stats_summary['max_weight']} WU)\n"
+        )
+
     print("--- Per-Node Propagation Delays ---")
     for node, vals in sorted(by_node.items()):
         vals_sorted = sorted(vals)
@@ -142,6 +212,21 @@ def analyze(run_id="E0_baseline", origin_override=None):
     print_distribution("Intra-Tenancy LAN Transit", lan_deltas)
     print_distribution("Cross-Tenancy WAN Transit", wan_deltas)
     print_distribution("Network Wide Transit Latency (Excluding Origin)", non_origin_deltas)
+
+    if tx_summary:
+        print(
+            f"\n--- Mempool Tx Propagation (hashtx, anchor=MIN(t_ns)) ---"
+            f"\n  Unique Txs  : {tx_summary['unique_txs']} | Events: {tx_summary['total_events']} | Gaps: {tx_summary['gaps']}"
+        )
+        if tx_summary["deltas"]:
+            vals = tx_summary["deltas"]
+            print(f"  Samples (N) : {len(vals)}")
+            print(f"  Mean Delay  : {sum(vals) / len(vals):.3f} ms")
+            print(f"  Median (p50): {percentile(vals, 0.50):.3f} ms")
+            print(f"  p95 Delay   : {percentile(vals, 0.95):.3f} ms")
+            print(f"  p99 Delay   : {percentile(vals, 0.99):.3f} ms")
+            print(f"  Max Delay   : {max(vals):.3f} ms")
+
     print("\n=======================================================\n")
 
 
