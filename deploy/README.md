@@ -157,10 +157,25 @@ On-node ZeroMQ subscriber daemon capturing microsecond-level event arrivals.
 ### 3. `aggregate.py`
 Post-run data ingestion pipeline executed from the orchestration host (VM 145):
 * Fetches remote `nodeX_probe.jsonl` files from Nodes 2, 3, and 4 via non-interactive `scp`.
-* Ingests block and transaction events into `metrics.sqlite`.
-* Computes real-time arrival deltas ($\Delta t = t_n - t_{\min}$) in milliseconds.
+* Ingests `block_events`, `tx_events`, `block_stats` (`tx_count`, `size`, `strippedsize`, `weight`), `block_origins`, and `runs` metadata into `metrics.sqlite`.
+* Supports `--origin <node>` and `--block-origins-json <path>` to anchor arrival deltas ($\Delta t = t_n - t_{\text{origin}}$) to the actual mining node instead of `MIN(t_ns)`.
 
 ### 4. `analyze_baseline.py`
 Statistical processor querying `metrics.sqlite` to compute:
-* Per-node mean, median ($p_{50}$), and maximum propagation latency.
-* Network-wide transit latency distribution excluding the mining origin ($p_{50}$, $p_{90}$, $p_{95}$, $p_{99}$).
+* Block payload summary (`Avg Tx`, `Avg Size`, `Avg Stripped`, `Avg Weight`, `Max Weight`).
+* Per-node mean, $p_{50}$, $p_{95}$, min, and max propagation latency.
+* Separate **Intra-Tenancy LAN** and **Cross-Tenancy WAN** distributions alongside overall non-origin transit ($p_{50}$, $p_{90}$, $p_{95}$, $p_{99}$).
+* Mempool transaction propagation (`hashtx`) percentiles from `tx_events`.
+* Bi-directional skew-cancelled one-way delay via `--pair <forward_run> <reverse_run>`.
+
+### 5. `tx_workload.py`
+UTXO fan-out and multi-node Poisson transaction generator for loaded experiments (`E1` `bech32` / `E2` `p2mr`):
+* `setup` creates/loads `txbench` wallets on `node1`–`node4` and fans out confirmed UTXOs via `sendmany` to prevent unconfirmed mempool-chain limits.
+* `status` reports confirmed `txbench` UTXO counts and balances across all active nodes.
+* `TxGenerator` broadcasts 1-in/1-out transactions across all active nodes via persistent local/SSH RPC workers.
+
+### 6. `run_telemetry.py`
+End-to-end 4-VM telemetry orchestrator:
+* Runs pre/post `mesh_check.py` and `chronyc` gates (requires `Leap status: Normal` and sub-threshold offset/dispersion).
+* Manages `probe.py` lifecycles on all active VMs, runs optional `TxGenerator` (`--tx-rate`, `--tx-type`), and mines blocks on a seeded exponential schedule (`--origin node1|...|all`).
+* Automatically invokes `aggregate.py` and `analyze_baseline.py` upon completion.
