@@ -216,6 +216,21 @@ private configuration out of Git.
   - Paired `node1 <-> node4` analysis: true one-way $p_{50} = 16.996\text{ ms}$ (mean `17.012 ms`), estimated residual clock skew `-0.551 ms`.
   - `deploy/mesh_check.py` returned `PASS` at height `264` (`2f9959305388385ed2b463a77f0c21ba69b7a56d96d223ec7f6795a9aeaaf736`).
 
+---
+
+### Checkpoint: Multi-Seed E0 Baseline Freeze & Open-Item Closure
+- **Changes Made:**
+  1. Added `deploy/run_telemetry.py` to automate pre/post `mesh_check.py` and `chronyc` gates, 4-VM `probe.py` management, seeded exponential mining, `aggregate.py`, and `analyze_baseline.py`.
+  2. Executed 3-seed paired E0 runs (`E0_v2_s7_{fwd,rev}`, `E0_v2_s11_{fwd,rev}`, `E0_v2_s19_{fwd,rev}`, 50 blocks each, `mean=1.0s`).
+  3. Tested VM 84 (`node2`) outbound TCP `19444` toward `node3` and `node4` and closed the two open testbed items (planning-draft RPC password item closed per operator).
+- **Verification:**
+  - All 6 runs passed pre/post `chronyc` (`< 2.5 ms` gate) and `mesh_check.py`, ingesting 1,200 block events (300 blocks across 4 nodes) with 0 gaps.
+  - Pooled forward (`node1`, $N=150$): LAN (`node2`) $p_{50} = 0.469\text{ ms}$ ($p_{95} = 0.953\text{ ms}$); WAN (`node3`/`node4`) $p_{50} = 15.377\text{ ms}$ ($p_{95} = 16.330\text{ ms}$, $p_{99} = 17.182\text{ ms}$).
+  - Pooled reverse (`node4`, $N=150$): LAN (`node3`) $p_{50} = 0.833\text{ ms}$ ($p_{95} = 1.164\text{ ms}$); WAN (`node1`/`node2`) $p_{50} = 17.376\text{ ms}$ ($p_{95} = 18.818\text{ ms}$, $p_{99} = 19.231\text{ ms}$).
+  - Paired `node1 <-> node4` true one-way $p_{50}$: `16.574 ms` (`seed=7`), `16.821 ms` (`seed=11`), `16.901 ms` (`seed=19`).
+  - Direct TCP `19444` probes from VM 84 to `node3` (`130.210.56.76:19444`) and `node4` (`132.226.188.199:19444`) timed out; `node3`/`node4` inbound connections continue to maintain the full mesh.
+  - `deploy/mesh_check.py` returned `PASS` at height `564` (`277591aa4fbb1d03b75852f115880db5865f752361c9a3b0b2567c9306b846c9`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
