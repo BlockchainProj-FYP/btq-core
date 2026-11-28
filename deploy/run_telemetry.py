@@ -9,9 +9,12 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 import yaml
+
+from tx_workload import TxGenerator
 
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = Path(__file__).with_name("addressing.yaml")
@@ -106,45 +109,65 @@ def stop_probes(active, local_proc, remote_pids):
             pass
 
 
-def mine_batch(origin, origin_node, blocks, seed, mean_interval, address):
-    rng = random.Random(seed)
-    wallet_flag = "-rpcwallet=miner " if origin == "node1" else ""
-    mine_cmd = f"{CLI_PATH} -regtest {wallet_flag}generatetoaddress 1 {shlex.quote(address)}"
-    print(f"Mining {blocks} blocks on {origin} (seed={seed}, mean={mean_interval}s)...", flush=True)
+def mine_batch(origin, active, blocks, seed, mean_interval, address):
+    interval_rng = random.Random(seed)
+    miner_rng = random.Random(seed + 1000)
+    node_names = list(active.keys())
+    block_origins = {}
+    print(f"Mining {blocks} blocks (origin={origin}, seed={seed}, mean={mean_interval}s)...", flush=True)
     for idx in range(1, blocks + 1):
-        run_node(origin, origin_node, mine_cmd)
+        miner = miner_rng.choice(node_names) if origin == "all" else origin
+        wallet_flag = "-rpcwallet=miner " if miner == "node1" else ""
+        mine_cmd = f"{CLI_PATH} -regtest {wallet_flag}generatetoaddress 1 {shlex.quote(address)}"
+        block_hash = json.loads(run_node(miner, active[miner], mine_cmd))[0]
+        block_origins[block_hash] = miner
         if idx % 10 == 0 or idx == blocks:
-            print(f"  [{idx:02d}/{blocks}] mined", flush=True)
+            print(f"  [{idx:02d}/{blocks}] mined (last={miner})", flush=True)
         if idx < blocks:
-            time.sleep(rng.expovariate(1.0 / mean_interval))
+            time.sleep(interval_rng.expovariate(1.0 / mean_interval))
     time.sleep(1.0)
+    return block_origins
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", help="Unique run identifier for metrics.sqlite")
-    parser.add_argument("--origin", default="node1", help="Mining origin node (default: node1)")
+    parser.add_argument("--origin", default="node1", help="Mining origin node or 'all' (default: node1)")
     parser.add_argument("--blocks", type=int, default=50, help="Number of blocks to mine (default: 50)")
-    parser.add_argument("--seed", type=int, default=7, help="RNG seed for exponential intervals")
-    parser.add_argument("--mean-interval", type=float, default=1.0, help="Mean interval in seconds")
-    parser.add_argument("--clock-gate-ms", type=float, default=2.0, help="Max clock offset/dispersion in ms")
+    parser.add_argument("--seed", type=int, default=7, help="RNG seed for block and tx schedules")
+    parser.add_argument("--mean-interval", type=float, default=1.0, help="Mean block interval in seconds")
+    parser.add_argument("--tx-rate", type=float, default=0.0, help="Mean transactions/sec across all nodes (0=empty)")
+    parser.add_argument("--tx-type", choices=["bech32", "p2mr"], default="bech32", help="Transaction address type")
+    parser.add_argument("--clock-gate-ms", type=float, default=2.5, help="Max clock offset/dispersion in ms")
     parser.add_argument("--address", default=DEFAULT_ADDR, help="Regtest mining address")
     args = parser.parse_args()
 
     inventory = yaml.safe_load(INVENTORY.read_text())["nodes"]
     active = {k: v for k, v in inventory.items() if v["status"] == "active"}
-    if args.origin not in active:
-        parser.error(f"--origin must be one of: {', '.join(active)}")
+    if args.origin != "all" and args.origin not in active:
+        parser.error(f"--origin must be 'all' or one of: {', '.join(active)}")
 
     print(f"=== Pre-flight checks for {args.run_id} (origin={args.origin}) ===", flush=True)
     check_mesh()
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
+    tx_gen = None
+    if args.tx_rate > 0:
+        tx_gen = TxGenerator(active, args.tx_rate, addr_type=args.tx_type, seed=args.seed + 2000)
+
     local_proc, remote_pids = start_probes(active)
+    block_origins = {}
     try:
-        mine_batch(args.origin, active[args.origin], args.blocks, args.seed, args.mean_interval, args.address)
+        if tx_gen:
+            tx_gen.start()
+        block_origins = mine_batch(
+            args.origin, active, args.blocks, args.seed, args.mean_interval, args.address
+        )
     finally:
+        if tx_gen:
+            tx_summary = tx_gen.stop()
+            print(f"TxGenerator summary: {tx_summary}", flush=True)
         stop_probes(active, local_proc, remote_pids)
 
     print("=== Post-flight checks ===", flush=True)
@@ -152,20 +175,29 @@ def main():
     print(f"Clocks after: {clocks_after}", flush=True)
     check_mesh()
 
-    subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "deploy/aggregate.py"),
-            args.run_id,
-            "--origin",
-            args.origin,
-            "--seed",
-            str(args.seed),
-            "--mean-interval",
-            str(args.mean_interval),
-        ],
-        check=True,
-    )
+    agg_cmd = [
+        sys.executable,
+        str(ROOT / "deploy/aggregate.py"),
+        args.run_id,
+        "--origin",
+        args.origin,
+        "--seed",
+        str(args.seed),
+        "--mean-interval",
+        str(args.mean_interval),
+    ]
+    tmp_origins = None
+    try:
+        if args.origin == "all":
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+                json.dump(block_origins, tf)
+                tmp_origins = tf.name
+            agg_cmd.extend(["--block-origins-json", tmp_origins])
+        subprocess.run(agg_cmd, check=True)
+    finally:
+        if tmp_origins:
+            Path(tmp_origins).unlink(missing_ok=True)
+
     subprocess.run([sys.executable, str(ROOT / "deploy/analyze_baseline.py"), args.run_id], check=True)
 
 

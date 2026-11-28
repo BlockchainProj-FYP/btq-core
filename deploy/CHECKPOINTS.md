@@ -6,23 +6,30 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Added `block_stats` ingestion (`height`, `tx_count`, `size`,
-`strippedsize`, `weight`) to `deploy/aggregate.py` and added Block Payload
-Summary plus Mempool Tx Propagation (`hashtx`) percentile reporting to
-`deploy/analyze_baseline.py`, building on the frozen 3-seed paired E0 baseline
-(`E0_v2_s{7,11,19}_{fwd,rev}`).
+**Completed task:** Built `deploy/tx_workload.py` (UTXO fan-out setup +
+multi-node 1-in/1-out Poisson transaction generator), added multi-miner
+(`--origin all` with `block_origins` per-block anchoring) and `--tx-rate` /
+`--tx-type` support to `deploy/run_telemetry.py`, `deploy/aggregate.py`, and
+`deploy/analyze_baseline.py`, funded `txbench` wallets with 100 confirmed
+`bech32` UTXOs per node (`node1`–`node4`), and verified an `E1_smoke`
+multi-miner, multi-sender classical transaction run.
 
-**Evidence:** `python3 -m py_compile deploy/aggregate.py deploy/analyze_baseline.py`
-passed, and `python3 deploy/analyze_baseline.py E0_v2_s7_fwd` printed the new
-`Mempool Tx Propagation (hashtx)` report (`Unique Txs: 50 | Events: 200 | Gaps: 0`,
-$p_{50} = 15.341\text{ ms}$, $p_{95} = 16.347\text{ ms}$). All 4 nodes remain
-synced at height `564` with `mesh_check.py` `PASS`.
+**Evidence:** `deploy/tx_workload.py setup --utxos-per-node 100 --amount 0.02 --addr-type bech32`
+funded 400 confirmed `bech32` UTXOs (`2.00 BTQ` per node) across `node1`–`node4`.
+`E1_smoke` (`--origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type bech32`)
+passed pre/post `chronyc` (`< 2.5 ms`) and `mesh_check.py`, sending 67 txs with
+`0` errors and ingesting 60 block events (`node1=5, node2=6, node3=2, node4=2`),
+15 `block_stats` rows (`Avg Tx: 4.67`, `Avg Size: 953.3 B`,
+`Avg Weight: 8718.3 WU`), and 412 `tx_events` with `0` ZMQ gaps. Cross-tenancy
+WAN block $p_{50}$ was `46.466 ms` and `hashtx` $p_{50}$ was `48.267 ms`.
 
-**Scope of this result:** Telemetry tooling is ready to measure both block
-payload size/weight and mempool transaction propagation for Condition E1+.
+**Scope of this result:** Smoke verification of the multi-miner, multi-sender
+classical workload harness (`E1_smoke`). Full multi-seed E1 baselines and
+P2MR/Dilithium (`E2`) runs are next.
 
-**Next task:** Create the UTXO fan-out and classical transaction generator for
-Condition E1 (non-PQC workload control), then run paired E1 baselines.
+**Next task:** Run multi-seed Condition E1 baselines (classical `bech32` load),
+then fan out `p2mr` UTXOs and run Condition E2 (`--tx-type p2mr`) to compare
+Dilithium P2MR propagation and validation overhead against E1.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -56,6 +63,7 @@ operator.
 | Paired E0 baselines and NTP alignment | Aligned `chrony` across all four VMs to OCI link-local NTP (`169.254.169.254`), added `--origin`, LAN/WAN separation, and `--pair` skew cancellation to `aggregate.py`/`analyze_baseline.py`, and ran `E0_paired_fwd` + `E0_paired_rev` (`seed=7`, 25 blocks each). | All 4 VMs locked to `169.254.169.254` (`RMS offset` `0.018–0.114 ms`); 100/100 events and 0 gaps per run; `node1 <-> node4` true one-way $p_{50} = 16.996\text{ ms}$ (est. skew `-0.551 ms`); `mesh_check.py` `PASS` at height `264`. |
 | Multi-seed E0 freeze and open-item closure | Added `deploy/run_telemetry.py`, ran 3-seed paired E0 baselines (`E0_v2_s{7,11,19}_{fwd,rev}`, 50 blocks each), tested VM 84 outbound TCP `19444`, and closed open testbed items. | 1,200 block events, 0 gaps; `node1 <-> node4` true one-way $p_{50}$ `16.574–16.901 ms`; VM 84 outbound `19444` timed out (non-blocking); `mesh_check.py` `PASS` at height `564`. |
 | Block-payload and `hashtx` telemetry | Added `block_stats` (`tx_count`, `size`, `weight`) ingestion to `aggregate.py` and Block Payload Summary + `hashtx` propagation percentiles to `analyze_baseline.py`. | `py_compile` passed; `analyze_baseline.py E0_v2_s7_fwd` reported `Unique Txs: 50 | Events: 200 | Gaps: 0`, $p_{50} = 15.341\text{ ms}$. |
+| Multi-miner E1 harness and smoke run | Added `deploy/tx_workload.py`, `--origin all` per-block anchoring, and `--tx-rate`/`--tx-type` orchestration; fanned out 400 `bech32` UTXOs and ran `E1_smoke`. | 67 txs sent (`0` errors); 15 blocks (`Avg Tx: 4.67`, `Avg Weight: 8718.3 WU`), 0 ZMQ gaps; WAN block $p_{50} = 46.466\text{ ms}$, `hashtx` $p_{50} = 48.267\text{ ms}$. |
 
 ## Update after the next task
 

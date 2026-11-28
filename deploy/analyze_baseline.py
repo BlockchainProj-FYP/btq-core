@@ -42,7 +42,33 @@ def get_run_origin(cur, run_id, override=None):
     return row[0] if row and row[0] else None
 
 
+def has_block_origins(cur, run_id):
+    if not table_exists(cur, "block_origins"):
+        return False
+    row = cur.execute("SELECT 1 FROM block_origins WHERE run_id = ? LIMIT 1", (run_id,)).fetchone()
+    return row is not None
+
+
 def fetch_deltas(cur, run_id, origin=None):
+    if origin == "per-block":
+        query = """
+        WITH anchor_times AS (
+            SELECT b.block_id, b.t_ns AS anchor_t, o.origin_node
+            FROM block_events b
+            JOIN block_origins o ON b.block_id = o.block_id AND b.run_id = o.run_id AND b.node_id = o.origin_node
+            WHERE b.run_id = ?
+        )
+        SELECT
+            b.block_id,
+            b.node_id,
+            (b.t_ns - a.anchor_t) / 1e6 AS delta_ms,
+            a.origin_node
+        FROM block_events b
+        JOIN anchor_times a ON b.block_id = a.block_id
+        WHERE b.run_id = ?
+        ORDER BY delta_ms ASC;
+        """
+        return cur.execute(query, (run_id, run_id)).fetchall()
     if origin:
         query = """
         WITH anchor_times AS (
@@ -53,13 +79,14 @@ def fetch_deltas(cur, run_id, origin=None):
         SELECT
             b.block_id,
             b.node_id,
-            (b.t_ns - a.anchor_t) / 1e6 AS delta_ms
+            (b.t_ns - a.anchor_t) / 1e6 AS delta_ms,
+            ? AS origin_node
         FROM block_events b
         JOIN anchor_times a ON b.block_id = a.block_id
         WHERE b.run_id = ?
         ORDER BY delta_ms ASC;
         """
-        return cur.execute(query, (run_id, origin, run_id)).fetchall()
+        return cur.execute(query, (run_id, origin, origin, run_id)).fetchall()
     query = """
     WITH min_times AS (
         SELECT block_id, MIN(t_ns) AS min_t
@@ -70,7 +97,8 @@ def fetch_deltas(cur, run_id, origin=None):
     SELECT
         b.block_id,
         b.node_id,
-        (b.t_ns - m.min_t) / 1e6 AS delta_ms
+        (b.t_ns - m.min_t) / 1e6 AS delta_ms,
+        NULL AS origin_node
     FROM block_events b
     JOIN min_times m ON b.block_id = m.block_id
     WHERE b.run_id = ?
@@ -154,8 +182,13 @@ def print_distribution(title, values):
 def analyze(run_id="E0_baseline", origin_override=None):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    origin = get_run_origin(cur, run_id, override=origin_override)
-    rows = fetch_deltas(cur, run_id, origin=origin)
+    stored_origin = get_run_origin(cur, run_id, override=origin_override)
+    if not origin_override and (stored_origin == "all" or (stored_origin is None and has_block_origins(cur, run_id))):
+        anchor_mode = "per-block"
+    else:
+        anchor_mode = stored_origin
+
+    rows = fetch_deltas(cur, run_id, origin=anchor_mode)
     tx_summary = fetch_tx_summary(cur, run_id)
     stats_summary = fetch_block_stats_summary(cur, run_id)
     conn.close()
@@ -168,21 +201,24 @@ def analyze(run_id="E0_baseline", origin_override=None):
     lan_deltas = []
     wan_deltas = []
     non_origin_deltas = []
+    miner_counts = {}
 
-    for _, node, delta in rows:
+    for _, node, delta, block_origin in rows:
         by_node.setdefault(node, []).append(delta)
-        if origin:
-            if node != origin:
+        if block_origin:
+            if node == block_origin:
+                miner_counts[node] = miner_counts.get(node, 0) + 1
+            else:
                 non_origin_deltas.append(delta)
-                if node in TENANCY and origin in TENANCY:
-                    if TENANCY[node] == TENANCY[origin]:
+                if node in TENANCY and block_origin in TENANCY:
+                    if TENANCY[node] == TENANCY[block_origin]:
                         lan_deltas.append(delta)
                     else:
                         wan_deltas.append(delta)
         elif delta > 0.05:
             non_origin_deltas.append(delta)
 
-    anchor_desc = f"origin={origin}" if origin else "anchor=MIN(t_ns)"
+    anchor_desc = f"origin={anchor_mode}" if anchor_mode else "anchor=MIN(t_ns)"
     print("\n=======================================================")
     print(f" BASELINE PROPAGATION REPORT: {run_id} ({anchor_desc})")
     print(f" Total block events analyzed: {len(rows)}")
@@ -196,7 +232,10 @@ def analyze(run_id="E0_baseline", origin_override=None):
             f"Avg Weight: {stats_summary['avg_weight']:.1f} WU (Max: {stats_summary['max_weight']} WU)\n"
         )
 
-    print("--- Per-Node Propagation Delays ---")
+    if len(miner_counts) > 1:
+        print(f"--- Mined Blocks by Origin ---\n  {dict(sorted(miner_counts.items()))}\n")
+
+    print("--- Per-Node Arrival Delays (All Observations) ---")
     for node, vals in sorted(by_node.items()):
         vals_sorted = sorted(vals)
         mean_v = sum(vals_sorted) / len(vals_sorted)
@@ -209,8 +248,8 @@ def analyze(run_id="E0_baseline", origin_override=None):
             f"p95: {p95_v:6.2f} ms | Min: {min_v:6.2f} ms | Max: {max_v:6.2f} ms (n={len(vals)})"
         )
 
-    print_distribution("Intra-Tenancy LAN Transit", lan_deltas)
-    print_distribution("Cross-Tenancy WAN Transit", wan_deltas)
+    print_distribution("Intra-Tenancy LAN Transit (Non-Origin)", lan_deltas)
+    print_distribution("Cross-Tenancy WAN Transit (Non-Origin)", wan_deltas)
     print_distribution("Network Wide Transit Latency (Excluding Origin)", non_origin_deltas)
 
     if tx_summary:
@@ -235,10 +274,10 @@ def analyze_pair(run_a, run_b):
     cur = conn.cursor()
     origin_a = get_run_origin(cur, run_a)
     origin_b = get_run_origin(cur, run_b)
-    if not origin_a or not origin_b or origin_a == origin_b:
+    if not origin_a or not origin_b or origin_a == origin_b or "all" in (origin_a, origin_b):
         conn.close()
         print(
-            f"Paired analysis requires two runs with distinct stored origins "
+            f"Paired analysis requires two single-origin runs with distinct stored origins "
             f"(got {run_a}: {origin_a}, {run_b}: {origin_b}).",
             file=sys.stderr,
         )
@@ -248,8 +287,8 @@ def analyze_pair(run_a, run_b):
     rows_b = fetch_deltas(cur, run_b, origin=origin_b)
     conn.close()
 
-    fwd = sorted(delta for _, node, delta in rows_a if node == origin_b)
-    rev = sorted(delta for _, node, delta in rows_b if node == origin_a)
+    fwd = sorted(delta for _, node, delta, _ in rows_a if node == origin_b)
+    rev = sorted(delta for _, node, delta, _ in rows_b if node == origin_a)
     if not fwd or not rev:
         print("Missing counterpart observations between paired runs.", file=sys.stderr)
         sys.exit(1)

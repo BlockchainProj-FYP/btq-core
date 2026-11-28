@@ -65,6 +65,14 @@ def setup_db(conn):
         PRIMARY KEY (block_id, run_id)
     )
     """)
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS block_origins (
+        block_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        origin_node TEXT NOT NULL,
+        PRIMARY KEY (block_id, run_id)
+    )
+    """)
     conn.commit()
 
 
@@ -136,7 +144,7 @@ def fetch_logs():
             print(f"Warning: Failed to fetch log from {node_id} ({ip}): {res.stderr.decode().strip()}")
 
 
-def ingest(run_id, origin=None, seed=None, mean_interval=None):
+def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None):
     conn = sqlite3.connect(DB_PATH)
     setup_db(conn)
     cur = conn.cursor()
@@ -163,10 +171,13 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
                     continue
 
     stats_rows = fetch_block_stats(block_ids, run_id)
+    origin_rows = [(bid, run_id, node) for bid, node in (block_origins or {}).items()]
 
     cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
     cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
     cur.executemany("INSERT OR REPLACE INTO block_stats VALUES (?, ?, ?, ?, ?, ?, ?)", stats_rows)
+    if origin_rows:
+        cur.executemany("INSERT OR REPLACE INTO block_origins VALUES (?, ?, ?)", origin_rows)
     cur.execute(
         "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision) VALUES (?, ?, ?, ?, ?)",
         (run_id, origin, seed, mean_interval, git_revision()),
@@ -177,9 +188,27 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
         f"and {len(stats_rows)} block_stats rows into {DB_PATH}"
     )
 
-    anchor_label = f"origin={origin}" if origin else "anchor=MIN(t_ns)"
-    print(f"\n--- Propagation Latencies for run_id: '{run_id}' ({anchor_label}) ---")
-    if origin:
+    if origin_rows:
+        anchor_label = "origin=per-block"
+        query = """
+        WITH anchor_times AS (
+            SELECT b.block_id, b.t_ns AS anchor_t
+            FROM block_events b
+            JOIN block_origins o ON b.block_id = o.block_id AND b.run_id = o.run_id AND b.node_id = o.origin_node
+            WHERE b.run_id = ?
+        )
+        SELECT
+            b.block_id,
+            b.node_id,
+            ROUND((b.t_ns - a.anchor_t) / 1e6, 3) AS delta_ms
+        FROM block_events b
+        JOIN anchor_times a ON b.block_id = a.block_id
+        WHERE b.run_id = ?
+        ORDER BY b.block_id, delta_ms ASC;
+        """
+        rows = cur.execute(query, (run_id, run_id)).fetchall()
+    elif origin and origin != "all":
+        anchor_label = f"origin={origin}"
         query = """
         WITH anchor_times AS (
             SELECT block_id, t_ns AS anchor_t
@@ -197,6 +226,7 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
         """
         rows = cur.execute(query, (run_id, origin, run_id)).fetchall()
     else:
+        anchor_label = "anchor=MIN(t_ns)"
         query = """
         WITH min_times AS (
             SELECT block_id, MIN(t_ns) AS min_t
@@ -215,6 +245,7 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
         """
         rows = cur.execute(query, (run_id, run_id)).fetchall()
 
+    print(f"\n--- Propagation Latencies for run_id: '{run_id}' ({anchor_label}) ---")
     for block_id, node, delta in rows:
         print(f"Block: {block_id[:16]}... | Node: {node:5s} | Delta: {delta:8.3f} ms")
 
@@ -224,15 +255,27 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", nargs="?", default="E0_initial", help="Unique run identifier")
-    parser.add_argument("--origin", help="Mining origin node (e.g. node1); defaults to MIN(t_ns) anchor")
+    parser.add_argument("--origin", help="Mining origin node (e.g. node1, or 'all' with --block-origins-json)")
+    parser.add_argument("--block-origins-json", help="JSON mapping {block_hash: miner_node}")
     parser.add_argument("--seed", type=int, help="Random seed used for block schedule")
     parser.add_argument("--mean-interval", type=float, help="Mean block interval in seconds")
     parser.add_argument("--skip-fetch", action="store_true", help="Ingest existing logs without SCP")
     args = parser.parse_args()
 
+    block_origins = None
+    if args.block_origins_json:
+        with open(args.block_origins_json, "r") as f:
+            block_origins = json.load(f)
+
     if not args.skip_fetch:
         fetch_logs()
-    ingest(args.run_id, origin=args.origin, seed=args.seed, mean_interval=args.mean_interval)
+    ingest(
+        args.run_id,
+        origin=args.origin,
+        seed=args.seed,
+        mean_interval=args.mean_interval,
+        block_origins=block_origins,
+    )
 
 
 if __name__ == "__main__":

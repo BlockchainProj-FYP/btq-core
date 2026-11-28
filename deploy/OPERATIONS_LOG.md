@@ -239,6 +239,17 @@ private configuration out of Git.
   2. Added Block Payload Summary (`tx_count`, `size`, `strippedsize`, `weight`) and `Mempool Tx Propagation (hashtx)` percentile reporting to `deploy/analyze_baseline.py`.
 - **Verification:** `python3 -m py_compile deploy/aggregate.py deploy/analyze_baseline.py` passed, and `python3 deploy/analyze_baseline.py E0_v2_s7_fwd` printed `Unique Txs: 50 | Events: 200 | Gaps: 0` ($p_{50} = 15.341\text{ ms}$, $p_{95} = 16.347\text{ ms}$).
 
+---
+
+### Checkpoint: Multi-Miner & Multi-Sender E1 Workload Harness (`tx_workload.py`)
+- **Changes Made:**
+  1. Added `deploy/tx_workload.py` with `setup` (creates `txbench` wallets on `node1`–`node4` and fans out confirmed `bech32` or `p2mr` UTXOs via `sendmany`) and `TxGenerator` (persistent SSH/local RPC workers broadcasting 1-in/1-out transactions on a seeded Poisson schedule).
+  2. Added `block_origins` per-block origin anchoring to `deploy/aggregate.py` and `deploy/analyze_baseline.py`.
+  3. Added `--origin all`, `--tx-rate`, and `--tx-type` to `deploy/run_telemetry.py`.
+- **Verification:**
+  - `deploy/tx_workload.py setup --utxos-per-node 100 --amount 0.02 --addr-type bech32` funded 400 confirmed `bech32` UTXOs (`100` / `2.00 BTQ` per node).
+  - `deploy/run_telemetry.py E1_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type bech32 --clock-gate-ms 2.5` completed with `67` txs sent (`0` errors), `60` block events (`node1=5, node2=6, node3=2, node4=2`), `15` `block_stats` rows (`Avg Tx: 4.67`, `Avg Size: 953.3 B`, `Avg Weight: 8718.3 WU`), `412` `tx_events` (`0` gaps), WAN block $p_{50} = 46.466\text{ ms}$, and `hashtx` $p_{50} = 48.267\text{ ms}$.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
