@@ -337,6 +337,20 @@ private configuration out of Git.
 - **Verification:**
   - `deploy/run_telemetry.py E1_congestion_clean --compete --blocks 8 --seed 88 --mean-interval 3.0 --tx-rate 40 --tx-type mixed --clock-gate-ms 2.5`: `553` txs sent (`123` chained, `0` errors; `fee_sat_vb` `min=1.50`, `p50=11.36`, `max=74.98`), `8` blocks (`Avg Tx: 77.62`, `Avg Size: 20,425.9 B`, `Avg Weight: 180,571.5 WU`, `Max Weight: 597,835 WU`), `32` `block_events` & `4,293` `tx_events` (`0` gaps; WAN $p_{50} = 39.550\text{ ms}$, `hashtx` $p_{50} = 57.312\text{ ms}$); `mesh_check.py` `PASS`.
 
+---
+
+### Checkpoint: Run Visualizer, Config Persistence & Money-Flow Explorer
+- **Problem / Goal:** While `metrics.sqlite` recorded timing percentiles, block counts, and `fork_blocks`, historical runs lacked a unified run-level inspector showing which node mined each accepted vs. `valid-fork` block, what workload config produced the run, how value moved across `node1`–`node4` wallets and participant roles, and an interactive way to drill into every confirmed transaction inside a run's blocks.
+- **Changes Made:**
+  1. Added `meta_json TEXT` to `runs` (with safe `ALTER TABLE runs ADD COLUMN meta_json TEXT` migration), `run_meta` parameter in `ingest()`, and `--meta-json` CLI flag in `deploy/aggregate.py`; updated `deploy/run_telemetry.py` to persist `{ tx_type, tx_rate, compete, clock_gate_ms, tx_summary }` per run.
+  2. Refactored `deploy/cluster_inspect.py` to expose `collect_wallet_map()`, `make_local_rpc()` (loopback HTTP RPC using `~/.btq/btq.conf`), and `cmd_run_replay(run_id)` joining `metrics.sqlite` (`runs`, `block_events`, `block_stats`, `block_origins`, `fork_blocks`) with `getblock <bid> 3` (`vin[].prevout`) — including stale `valid-fork` blocks retained in `node1`'s block index — and `1,518` mapped wallet addresses across `node1`–`node4`.
+  3. Added cached `GET /api/experiments/runs/:runId/replay` in `btq-dashboard/server/server.js`, added `MoneyFlowSvg` in `btq-dashboard/frontend/src/components/Charts.jsx`, and wired the `Run Visualizer` tab (`subTab === 'replay'`) in `Analytics.jsx` with KPI summary cards, node-to-node flow diagram, role balance table, `StackedBar` script mix, clickable active/stale block strip, and embedded `TxFlowTable`.
+- **Verification:**
+  - `python3 -m py_compile deploy/aggregate.py deploy/run_telemetry.py deploy/cluster_inspect.py` exited `0`.
+  - `.venv/bin/python deploy/cluster_inspect.py run-replay E1_compete_smoke` returned `25` blocks (`#818–#839`, `3` `valid-fork` blocks from `node4`), `5.2362` BTQ transferred (`56` non-coinbase txs, `0.002196` BTQ fees, `110.0022` BTQ coinbase).
+  - `.venv/bin/python deploy/cluster_inspect.py run-replay E1_congestion_clean` returned `8` blocks (`#849–#856`), `16.4977` BTQ transferred (`613` non-coinbase txs, `0.016833` BTQ fees, `40.0168` BTQ coinbase, `12` cross-node transfer edges).
+  - `node --check /home/ubuntu/Frontend/btq-dashboard/server/server.js`, `npm run lint` (`0` errors), and `npm run build` (`212ms`) passed; `sudo systemctl restart btq-dashboard.service` succeeded and `curl` verified HTTP `200` on both `/api/experiments/runs/E1_compete_smoke/replay` and `/api/experiments/runs/E1_congestion_clean/replay`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

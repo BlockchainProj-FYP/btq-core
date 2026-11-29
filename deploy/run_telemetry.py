@@ -390,6 +390,7 @@ def main():
     local_proc, remote_pids = start_probes(active)
     block_origins = {}
     fork_rows = []
+    tx_summary = None
     try:
         if tx_gen:
             tx_gen.start()
@@ -425,6 +426,7 @@ def main():
     ]
     tmp_origins = None
     tmp_forks = None
+    tmp_meta = None
     try:
         if eff_origin == "all":
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
@@ -436,12 +438,25 @@ def main():
                 json.dump(fork_rows, ff)
                 tmp_forks = ff.name
             agg_cmd.extend(["--forks-json", tmp_forks])
+        run_meta = {
+            "tx_type": args.tx_type,
+            "tx_rate": args.tx_rate,
+            "compete": bool(args.compete),
+            "clock_gate_ms": args.clock_gate_ms,
+            "tx_summary": tx_summary,
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as mf:
+            json.dump(run_meta, mf)
+            tmp_meta = mf.name
+        agg_cmd.extend(["--meta-json", tmp_meta])
         subprocess.run(agg_cmd, check=True)
     finally:
         if tmp_origins:
             Path(tmp_origins).unlink(missing_ok=True)
         if tmp_forks:
             Path(tmp_forks).unlink(missing_ok=True)
+        if tmp_meta:
+            Path(tmp_meta).unlink(missing_ok=True)
 
     subprocess.run([sys.executable, str(ROOT / "deploy/analyze_baseline.py"), args.run_id], check=True)
 

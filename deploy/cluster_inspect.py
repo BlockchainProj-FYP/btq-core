@@ -352,9 +352,9 @@ def cmd_mine(origin, blocks, seed, address):
     print(json.dumps({"blocks": mined, "count": len(mined)}))
 
 
-def cmd_wallet_map():
+def collect_wallet_map(nodes=None):
     import textwrap
-    nodes = active_nodes()
+    nodes = nodes or active_nodes()
     script = textwrap.dedent(f"""\
         import json, subprocess
         cli = {CLI_PATH!r}
@@ -401,7 +401,226 @@ def cmd_wallet_map():
         for wallet_name, addrs in wdict.items():
             for a in addrs:
                 addr_map[a] = {"node": node_name, "wallet": wallet_name}
+    return addr_map
+
+
+def cmd_wallet_map():
+    addr_map = collect_wallet_map()
     print(json.dumps({"addresses": addr_map, "count": len(addr_map)}))
+
+
+def make_local_rpc():
+    import base64, http.client, os
+    kv = {}
+    with open(os.path.expanduser("~/.btq/btq.conf")) as f:
+        for line in f:
+            s = line.strip()
+            if s and not s.startswith(("#", ";", "[")) and "=" in s:
+                k, v = s.split("=", 1)
+                kv[k.strip()] = v.strip()
+    port = int(kv.get("rpcport", 18443))
+    auth = base64.b64encode(f"{kv['rpcuser']}:{kv['rpcpassword']}".encode()).decode()
+    conn = [None]
+
+    def call(method, params):
+        body = json.dumps({"jsonrpc": "1.0", "id": "replay", "method": method, "params": params})
+        headers = {"Content-Type": "application/json", "Authorization": f"Basic {auth}", "Connection": "keep-alive"}
+        for attempt in range(2):
+            try:
+                if conn[0] is None:
+                    conn[0] = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                conn[0].request("POST", "/", body=body, headers=headers)
+                resp = conn[0].getresponse()
+                data = json.loads(resp.read().decode())
+                if data.get("error"):
+                    raise RuntimeError(data["error"].get("message") or str(data["error"]))
+                return data["result"]
+            except Exception:
+                if conn[0] is not None:
+                    try:
+                        conn[0].close()
+                    except Exception:
+                        pass
+                    conn[0] = None
+                if attempt == 1:
+                    raise
+    return call
+
+
+def cmd_run_replay(run_id):
+    if not DB_PATH.exists():
+        raise RuntimeError(f"Missing {DB_PATH}")
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    def tbl_exists(name):
+        return cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+    meta_row = None
+    if tbl_exists("runs"):
+        cols = {r[1] for r in cur.execute("PRAGMA table_info(runs)").fetchall()}
+        if "meta_json" in cols:
+            r = cur.execute("SELECT origin_node, seed, mean_interval_s, git_revision, meta_json FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if r:
+                meta_row = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3], "extra": json.loads(r[4]) if r[4] else None}
+        else:
+            r = cur.execute("SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if r:
+                meta_row = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3], "extra": None}
+
+    events = cur.execute("SELECT block_id, node_id, t_ns FROM block_events WHERE run_id = ?", (run_id,)).fetchall()
+    origins = dict(cur.execute("SELECT block_id, origin_node FROM block_origins WHERE run_id = ?", (run_id,)).fetchall()) if tbl_exists("block_origins") else {}
+    stats = {}
+    if tbl_exists("block_stats"):
+        for bid, h, ntx, sz, stsz, wt in cur.execute("SELECT block_id, height, tx_count, size, strippedsize, weight FROM block_stats WHERE run_id = ?", (run_id,)).fetchall():
+            stats[bid] = {"height": h, "tx_count": ntx, "size": sz, "strippedsize": stsz, "weight": wt}
+    forks = {}
+    if tbl_exists("fork_blocks"):
+        for bid, h, blen, st, orig, seen in cur.execute("SELECT block_id, height, branchlen, status, origin_node, seen_on_nodes FROM fork_blocks WHERE run_id = ?", (run_id,)).fetchall():
+            forks[bid] = {"height": h, "branchlen": blen, "status": st, "origin_node": orig, "seen_on": json.loads(seen) if seen else []}
+    tx_cnt_db = cur.execute("SELECT COUNT(DISTINCT tx_id) FROM tx_events WHERE run_id = ?", (run_id,)).fetchone()[0] if tbl_exists("tx_events") else 0
+    conn.close()
+
+    by_block_times = {}
+    for bid, node_id, t_ns in events:
+        by_block_times.setdefault(bid, {})[node_id] = t_ns
+
+    all_bids = list(dict.fromkeys([*by_block_times.keys(), *forks.keys()]))
+    addr_map = collect_wallet_map()
+    local_rpc = make_local_rpc()
+
+    blocks_out = []
+    node_flows = {}
+    role_stats = {}
+    miner_stats = {}
+    script_counts = Counter()
+    total_moved = 0.0
+    total_fees = 0.0
+    total_coinbase = 0.0
+    total_txs = 0
+
+    for bid in all_bids:
+        fk = forks.get(bid)
+        bs = stats.get(bid, {})
+        origin_node = (fk.get("origin_node") if fk else None) or origins.get(bid) or (meta_row["origin_node"] if meta_row and meta_row.get("origin_node") in ("node1", "node2", "node3", "node4") else None)
+        times = by_block_times.get(bid, {})
+        anchor_t = times.get(origin_node) if origin_node and origin_node in times else (min(times.values()) if times else None)
+        arrivals = {n: round((t - anchor_t) / 1e6, 3) for n, t in times.items()} if anchor_t is not None else {}
+
+        blk_json = None
+        try:
+            blk_json = local_rpc("getblock", [bid, 3])
+        except Exception:
+            blk_json = None
+
+        status = fk["status"] if fk else "active"
+        height = bs.get("height") or (fk.get("height") if fk else None) or (blk_json.get("height") if blk_json else None)
+        coinbase_info = None
+
+        if blk_json:
+            txs = blk_json.get("tx", [])
+            cb = txs[0] if txs else None
+            if cb:
+                cb_outs = [o for o in cb.get("vout", []) if (o.get("scriptPubKey") or {}).get("type") != "nulldata"]
+                cb_amt = round(sum(float(o.get("value") or 0) for o in cb_outs), 8)
+                cb_addr = (cb_outs[0].get("scriptPubKey") or {}).get("address") if cb_outs else None
+                cb_owner = addr_map.get(cb_addr) if cb_addr else None
+                coinbase_info = {"amount_btq": cb_amt, "address": cb_addr, "owner": cb_owner}
+
+            m_key = origin_node or (cb_owner["node"] if cb_owner else "unknown")
+            mst = miner_stats.setdefault(m_key, {"accepted": 0, "unaccepted": 0, "coinbase_btq": 0.0})
+            if status == "active":
+                mst["accepted"] += 1
+                if coinbase_info:
+                    mst["coinbase_btq"] = round(mst["coinbase_btq"] + coinbase_info["amount_btq"], 8)
+                    total_coinbase += coinbase_info["amount_btq"]
+            else:
+                mst["unaccepted"] += 1
+
+            if status == "active":
+                for tx in txs[1:]:
+                    total_txs += 1
+                    vin_vals = []
+                    from_owners = []
+                    for v in tx.get("vin", []):
+                        po = v.get("prevout") or {}
+                        val = float(po.get("value") or 0)
+                        addr = (po.get("scriptPubKey") or {}).get("address")
+                        own = addr_map.get(addr) if addr else None
+                        vin_vals.append(val)
+                        if own:
+                            from_owners.append(own)
+                    sum_in = sum(vin_vals)
+                    sum_all_out = 0.0
+                    from_wallets_set = {(o["node"], o["wallet"]) for o in from_owners}
+                    src_owner = from_owners[0] if from_owners else None
+                    if src_owner:
+                        rs = role_stats.setdefault(src_owner["wallet"], {"sent_btq": 0.0, "received_btq": 0.0, "tx_out": 0, "tx_in": 0})
+                        rs["tx_out"] += 1
+                    for o in tx.get("vout", []):
+                        sp = o.get("scriptPubKey") or {}
+                        tp = sp.get("type", "unknown")
+                        if tp == "nulldata":
+                            continue
+                        script_counts[tp] += 1
+                        val = float(o.get("value") or 0)
+                        sum_all_out += val
+                        oaddr = sp.get("address")
+                        oown = addr_map.get(oaddr) if oaddr else None
+                        is_change = bool(oown and (oown["node"], oown["wallet"]) in from_wallets_set)
+                        if not is_change:
+                            total_moved += val
+                            if src_owner:
+                                role_stats.setdefault(src_owner["wallet"], {"sent_btq": 0.0, "received_btq": 0.0, "tx_out": 0, "tx_in": 0})["sent_btq"] += val
+                            if oown:
+                                rcv = role_stats.setdefault(oown["wallet"], {"sent_btq": 0.0, "received_btq": 0.0, "tx_out": 0, "tx_in": 0})
+                                rcv["received_btq"] += val
+                                rcv["tx_in"] += 1
+                            fn = src_owner["node"] if src_owner else "external"
+                            tn = oown["node"] if oown else "external"
+                            pair_k = f"{fn}->{tn}"
+                            nf = node_flows.setdefault(pair_k, {"from": fn, "to": tn, "btq": 0.0, "outputs": 0})
+                            nf["btq"] += val
+                            nf["outputs"] += 1
+                    if sum_in > 0:
+                        total_fees += max(0.0, sum_in - sum_all_out)
+
+        blocks_out.append({
+            "block_id": bid,
+            "height": height,
+            "origin_node": origin_node,
+            "status": status,
+            "tx_count": bs.get("tx_count") or (len(blk_json.get("tx", [])) if blk_json else None),
+            "size": bs.get("size") or (blk_json.get("size") if blk_json else None),
+            "weight": bs.get("weight") or (blk_json.get("weight") if blk_json else None),
+            "time": blk_json.get("time") if blk_json else None,
+            "coinbase": coinbase_info,
+            "arrivals": arrivals,
+        })
+
+    blocks_out.sort(key=lambda b: (b.get("height") is None, b.get("height") or 0, b.get("status") != "active"))
+    for nf in node_flows.values():
+        nf["btq"] = round(nf["btq"], 4)
+    for rs in role_stats.values():
+        rs["sent_btq"] = round(rs["sent_btq"], 4)
+        rs["received_btq"] = round(rs["received_btq"], 4)
+
+    print(json.dumps({
+        "run_id": run_id,
+        "meta": meta_row,
+        "blocks": blocks_out,
+        "money_flow": {
+            "total_btq_moved": round(total_moved, 4),
+            "total_fees_btq": round(total_fees, 6),
+            "total_coinbase_btq": round(total_coinbase, 4),
+            "non_coinbase_txs": total_txs,
+            "unique_tx_events_db": tx_cnt_db,
+            "node_flows": sorted(node_flows.values(), key=lambda x: x["btq"], reverse=True),
+            "role_stats": role_stats,
+            "miner_stats": dict(sorted(miner_stats.items())),
+            "script_counts": dict(script_counts),
+        },
+    }))
 
 
 def main():
@@ -413,6 +632,8 @@ def main():
     p_blk.add_argument("--target", default="", help="Block height or hash (default: tip)")
     sub.add_parser("mempool")
     sub.add_parser("wallet-map")
+    p_rep = sub.add_parser("run-replay")
+    p_rep.add_argument("run_id")
     p_mine = sub.add_parser("mine")
     p_mine.add_argument("--node", default="node1", help="node1..4 or all")
     p_mine.add_argument("--blocks", type=int, default=1)
@@ -430,6 +651,8 @@ def main():
         cmd_mempool()
     elif args.cmd == "wallet-map":
         cmd_wallet_map()
+    elif args.cmd == "run-replay":
+        cmd_run_replay(args.run_id)
     elif args.cmd == "mine":
         cmd_mine(args.node, args.blocks, args.seed, args.address)
 

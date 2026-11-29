@@ -50,9 +50,13 @@ def setup_db(conn):
         origin_node TEXT,
         seed INTEGER,
         mean_interval_s REAL,
-        git_revision TEXT
+        git_revision TEXT,
+        meta_json TEXT
     )
     """)
+    cols = {r[1] for r in cur.execute("PRAGMA table_info(runs)").fetchall()}
+    if "meta_json" not in cols:
+        cur.execute("ALTER TABLE runs ADD COLUMN meta_json TEXT")
     cur.execute("""
     CREATE TABLE IF NOT EXISTS block_stats (
         block_id TEXT NOT NULL,
@@ -156,7 +160,7 @@ def fetch_logs():
             print(f"Warning: Failed to fetch log from {node_id} ({ip}): {res.stderr.decode().strip()}")
 
 
-def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None, fork_rows=None):
+def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None, fork_rows=None, run_meta=None):
     conn = sqlite3.connect(DB_PATH)
     setup_db(conn)
     cur = conn.cursor()
@@ -205,8 +209,8 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=Non
     if f_tuples:
         cur.executemany("INSERT OR REPLACE INTO fork_blocks VALUES (?, ?, ?, ?, ?, ?, ?)", f_tuples)
     cur.execute(
-        "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision) VALUES (?, ?, ?, ?, ?)",
-        (run_id, origin, seed, mean_interval, git_revision()),
+        "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision, meta_json) VALUES (?, ?, ?, ?, ?, ?)",
+        (run_id, origin, seed, mean_interval, git_revision(), json.dumps(run_meta) if run_meta else None),
     )
     conn.commit()
     print(
@@ -284,6 +288,7 @@ def main():
     parser.add_argument("--origin", help="Mining origin node (e.g. node1, or 'all' with --block-origins-json)")
     parser.add_argument("--block-origins-json", help="JSON mapping {block_hash: miner_node}")
     parser.add_argument("--forks-json", help="JSON list of accepted/unaccepted fork block records")
+    parser.add_argument("--meta-json", help="JSON object of run configuration and tx summary")
     parser.add_argument("--seed", type=int, help="Random seed used for block schedule")
     parser.add_argument("--mean-interval", type=float, help="Mean block interval in seconds")
     parser.add_argument("--skip-fetch", action="store_true", help="Ingest existing logs without SCP")
@@ -299,6 +304,11 @@ def main():
         with open(args.forks_json, "r") as f:
             fork_rows = json.load(f)
 
+    run_meta = None
+    if args.meta_json:
+        with open(args.meta_json, "r") as f:
+            run_meta = json.load(f)
+
     if not args.skip_fetch:
         fetch_logs()
     ingest(
@@ -308,6 +318,7 @@ def main():
         mean_interval=args.mean_interval,
         block_origins=block_origins,
         fork_rows=fork_rows,
+        run_meta=run_meta,
     )
 
 

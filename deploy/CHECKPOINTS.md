@@ -6,33 +6,15 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Upgraded `deploy/tx_workload.py` `TxGenerator` from serial
-`btq-cli` subprocess forks to 4 parallel persistent HTTP JSON-RPC keep-alive
-workers (`http.client` loopback per VM) with same-node unconfirmed change
-recycling (`ancestor_depth < 12`), achieving zero-error `40 tx/s` transaction
-congestion alongside 4-node competing mining and variable `sat/vB` fee tiers.
+**Completed task:** Added per-run replay persistence (`runs.meta_json` via `--meta-json`) and an interactive **Run Visualizer & Money-Flow Explorer** (`deploy/cluster_inspect.py run-replay`, `/api/experiments/runs/:runId/replay`, `MoneyFlowSvg`, and the `Run Visualizer` tab in `Analytics.jsx`) to reconstruct block winners, `valid-fork` stale blocks, wallet role/cross-node BTQ flows, script mixes, and clickable per-block transaction trees (`TxFlowTable`) for both historical and future runs.
 
-**Evidence:** Verified `E1_congestion_clean` (`--compete --blocks 8
---mean-interval 3.0 --tx-rate 40 --tx-type mixed`): passed pre/post `chronyc`
-(`<= 0.208 ms`) and `mesh_check.py`; `TxGenerator` broadcast `553` txs (`123`
-chained, **`0` errors**; `fee_sat_vb`: `min=1.50`, `p50=11.36`, `max=74.98`);
-block payload scaled to **`Avg Tx: 77.62`**, **`Avg Size: 20,425.9 B`**,
-**`Avg Weight: 180,571.5 WU` (`Max: 597,835 WU`)** across `32` block and
-`4,293` tx ZMQ records (`0` gaps; WAN block $p_{50} = 39.550\text{ ms}$,
-$p_{95} = 337.798\text{ ms}$; `hashtx` $p_{50} = 57.312\text{ ms}$).
+**Evidence:** Verified `python3 -m py_compile` on `aggregate.py`, `run_telemetry.py`, and `cluster_inspect.py`; verified `cluster_inspect.py run-replay` and `GET /api/experiments/runs/:runId/replay` on live runs `E1_compete_smoke` (`25` blocks `#818–#839`, `3` `valid-fork` stale blocks from `node4`, `5.2362` BTQ moved across `56` confirmed txs) and `E1_congestion_clean` (`8` blocks, `613` non-coinbase txs, `16.4977` BTQ moved, `0.016833` BTQ fees, `12` node-to-node transfer edges); `node --check server.js`, `oxlint` (`0` errors), `vite build` (`212ms`), and `btq-dashboard.service` restart succeeded.
 
-**Scope of this result:** High-density classical congestion regime validated at
-`0` errors and `~180k–598k WU` blocks on `v0.6.0`. Matched Condition E1 vs.
-Condition E2 (`p2mr`) benchmarks are ready whenever P2MR testing begins.
+**Scope of this result:** Any past or future run stored in `metrics.sqlite` now provides full block-by-block provenance, mining competition breakdown, role & cross-node money flow, and per-tx sender/recipient inspection directly in the dashboard without needing extra database storage for old runs, while new runs also save `tx_type`, `tx_rate`, `compete`, and `tx_summary` in `runs.meta_json`.
 
-**Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) and
-run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites
-on `v0.6.0`.
+**Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) and run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites on `v0.6.0`.
 
-**Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
-times out, which is non-blocking because `node3`/`node4` outbound connections
-maintain the full mesh; the planning-draft RPC password item was closed per
-operator.
+**Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4` times out, which is non-blocking because `node3`/`node4` outbound connections maintain the full mesh; the planning-draft RPC password item was closed per operator.
 
 ## Completed checkpoints
 
@@ -68,6 +50,7 @@ operator.
 | Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, `Landing`/`TutorialDeck`, and node-switched RPC pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors), `vite build`, `/api/testbed/wallet-map` (`1,518` addrs), `/images/*` HTTP `200`, and `mesh_check.py` `PASS`. |
 | Competing 4-node Poisson miners & fee market (`E1_compete_smoke`) | Added `fee_rate_tiers` (`1.5–75 sat/vB`), per-node `miner` wallets on `node1`–`node4`, `--compete` concurrent miner workers in `run_telemetry.py`, and `fork_blocks` ingestion/reporting in `aggregate.py` + `analyze_baseline.py` + dashboard UI. | `E1_compete_smoke`: `69` txs (`0` errors, `1.56–71.73 sat/vB`); `25` competing blocks -> `22` accepted, `3` unaccepted `valid-fork` (`12.00%` stale rate); `0` ZMQ gaps; `mesh_check.py` `PASS`. |
 | High-throughput tx congestion (`E1_congestion_clean`) | Upgraded `tx_workload.py` to 4 parallel persistent HTTP JSON-RPC emitters + same-node unconfirmed change recycling (`ancestor_depth < 12`). | `E1_congestion_clean` (`40 tx/s`): `553` txs (`123` chained, `0` errors), `Avg Tx: 77.62`, `Avg Weight: 180,571.5 WU` (`Max: 597,835 WU`), WAN $p_{50} = 39.55\text{ ms}$, `0` gaps. |
+| Run Visualizer & Money-Flow Explorer | Added `runs.meta_json` persistence (`aggregate.py`/`run_telemetry.py`), `cluster_inspect.py run-replay`, `/api/experiments/runs/:runId/replay`, `MoneyFlowSvg`, and interactive block/tx replay in `Analytics.jsx`. | Verified `run-replay` + dashboard endpoints on `E1_compete_smoke` (`25` blocks, `3` stale `valid-fork`, `5.2362` BTQ moved) and `E1_congestion_clean` (`8` blocks, `613` txs, `16.4977` BTQ moved, `12` edges); `oxlint` `0` errors, `vite build` ok. |
 
 ## Update after the next task
 
