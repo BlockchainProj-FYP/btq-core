@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 from pathlib import Path
@@ -64,51 +65,102 @@ def extract_ip(addr):
         return addr
 
 
+SEP = "__BTQ_SEP__"
+
+
+def collect_node_status(item, all_ips_by_node):
+    name, node = item
+    cmd = (
+        f"echo 0 >/dev/null; "
+        f"{CLI_PATH} -regtest getblockchaininfo && echo {SEP} && "
+        f"{CLI_PATH} -regtest getpeerinfo && echo {SEP} && "
+        f"git -C ~/btq-core rev-parse HEAD && echo {SEP} && "
+        f"git -C ~/btq-core rev-parse HEAD:src && echo {SEP} && "
+        f"~/btq-core/src/btqd --version | head -n 1 && echo {SEP} && "
+        f"chronyc tracking && echo {SEP} && "
+        f"{CLI_PATH} -regtest getmempoolinfo"
+    )
+    entry = {
+        "node": name,
+        "owner": node["owner"],
+        "public_ip": node["public_ip"],
+        "mesh": None,
+        "error": None,
+        "clock": None,
+        "mempool": None,
+    }
+    try:
+        parts = run_node(name, node, cmd).split(SEP)
+        if len(parts) < 7:
+            raise RuntimeError("Incomplete remote status output")
+        info = json.loads(parts[0].strip())
+        peers = json.loads(parts[1].strip())
+        revision = parts[2].strip()
+        source_tree = parts[3].strip()
+        binary_version = parts[4].strip()
+        clock = parse_chrony(parts[5].strip())
+        mempool = json.loads(parts[6].strip())
+        peer_ips = sorted({
+            extract_ip(p.get("addr", "")) for p in peers if p.get("addr")
+        })
+        entry["mesh"] = {
+            "node": name,
+            "ip": node["public_ip"],
+            "height": info["blocks"],
+            "hash": info["bestblockhash"],
+            "revision": revision,
+            "source_tree": source_tree,
+            "binary_version": binary_version,
+            "peer_ips": peer_ips,
+            "connections": len(peers),
+        }
+        entry["clock"] = clock
+        entry["mempool"] = mempool
+    except Exception as exc:
+        entry["error"] = str(exc)
+    return entry
+
+
 def cmd_status():
     nodes = active_nodes()
-    mesh_report = json.loads(
-        subprocess.run(
-            [sys.executable, str(ROOT / "deploy/mesh_check.py"), "--json"],
-            capture_output=True, text=True, timeout=60, check=False,
-        ).stdout or "{}"
-    )
-    node_map = {r["node"]: r for r in mesh_report.get("nodes", [])}
-    out = []
-    for name, node in nodes.items():
-        entry = {
-            "node": name,
-            "owner": node["owner"],
-            "public_ip": node["public_ip"],
-            "mesh": node_map.get(name),
-            "error": mesh_report.get("errors", {}).get(name),
-            "clock": None,
-            "mempool": None,
-        }
-        try:
-            entry["clock"] = parse_chrony(run_node(name, node, "chronyc tracking"))
-        except Exception as exc:
-            entry["clock_error"] = str(exc)
-        try:
-            entry["mempool"] = json.loads(cli_node(name, node, "getmempoolinfo"))
-        except Exception as exc:
-            entry["mempool_error"] = str(exc)
-        out.append(entry)
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        entries = list(pool.map(lambda item: collect_node_status(item, nodes), nodes.items()))
+
+    meshes = [e["mesh"] for e in entries if e["mesh"]]
+    errors = [e["node"] for e in entries if e["error"]]
+    failures = []
+    if errors:
+        failures.append("unreachable or invalid nodes: " + ", ".join(errors))
+    if len({(m["height"], m["hash"]) for m in meshes}) > 1:
+        failures.append("best chain tips differ")
+    if len({m["source_tree"] for m in meshes}) > 1:
+        failures.append("core source trees differ")
+    if len({m["binary_version"] for m in meshes}) > 1:
+        failures.append("binary version strings differ")
+    active_names = set(nodes.keys())
+    for m in meshes:
+        missing = {nodes[n]["public_ip"] for n in active_names if n != m["node"]} - set(m["peer_ips"])
+        if missing:
+            failures.append(f'{m["node"]} lacks direct peers: {", ".join(sorted(missing))}')
+
     print(json.dumps({
-        "pass": mesh_report.get("pass", False),
-        "failures": mesh_report.get("failures", []),
-        "nodes": out,
+        "pass": not failures,
+        "failures": failures,
+        "nodes": entries,
     }))
 
 
 def cmd_peers():
     nodes = active_nodes()
     ip_to_node = {v["public_ip"]: k for k, v in nodes.items()}
-    per_node = {}
-    matrix = []
-    for name, node in nodes.items():
+
+    def fetch_one(item):
+        name, node = item
+        cmd = f"{CLI_PATH} -regtest getpeerinfo && echo {SEP} && {CLI_PATH} -regtest getaddednodeinfo"
         try:
-            peers = json.loads(cli_node(name, node, "getpeerinfo"))
-            added = json.loads(cli_node(name, node, "getaddednodeinfo"))
+            parts = run_node(name, node, cmd).split(SEP)
+            peers = json.loads(parts[0].strip())
+            added = json.loads(parts[1].strip())
             formatted = []
             for p in peers:
                 ip = extract_ip(p.get("addr", ""))
@@ -125,12 +177,12 @@ def cmd_peers():
                     "bytesrecv": p.get("bytesrecv"),
                     "conntime": p.get("conntime"),
                 })
-            per_node[name] = {"peers": formatted, "added": added, "error": None}
+            node_matrix = []
             for target_name, target in nodes.items():
                 if target_name == name:
                     continue
                 matches = [p for p in formatted if p["ip"] == target["public_ip"]]
-                matrix.append({
+                node_matrix.append({
                     "from": name,
                     "to": target_name,
                     "to_ip": target["public_ip"],
@@ -140,25 +192,32 @@ def cmd_peers():
                     "min_ping_ms": min((p["pingtime_ms"] for p in matches if p["pingtime_ms"] is not None), default=None),
                     "transports": sorted({p["transport"] for p in matches if p["transport"]}),
                 })
+            return name, {"peers": formatted, "added": added, "error": None}, node_matrix
         except Exception as exc:
-            per_node[name] = {"peers": [], "added": [], "error": str(exc)}
+            return name, {"peers": [], "added": [], "error": str(exc)}, []
+
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        fetched = list(pool.map(fetch_one, nodes.items()))
+
+    per_node = {name: info for name, info, _ in fetched}
+    matrix = [row for _, _, rows in fetched for row in rows]
     print(json.dumps({"nodes": per_node, "matrix": matrix}))
 
 
 def cmd_block_check(target):
     nodes = active_nodes()
-    results = {}
-    first_block = None
-    for name, node in nodes.items():
+
+    def fetch_blk(item):
+        name, node = item
         try:
             if target is None or target == "":
-                bhash = cli_node(name, node, "getbestblockhash")
+                cmd = f"{CLI_PATH} -regtest getblock $({CLI_PATH} -regtest getbestblockhash) 2"
             elif target.isdigit():
-                bhash = cli_node(name, node, "getblockhash", int(target))
+                cmd = f"{CLI_PATH} -regtest getblock $({CLI_PATH} -regtest getblockhash {int(target)}) 2"
             else:
-                bhash = target
-            blk = json.loads(cli_node(name, node, "getblock", bhash, "2"))
-            results[name] = {
+                cmd = f"{CLI_PATH} -regtest getblock {shlex.quote(target)} 2"
+            blk = json.loads(run_node(name, node, cmd))
+            return name, {
                 "hash": blk["hash"],
                 "height": blk["height"],
                 "time": blk["time"],
@@ -168,11 +227,19 @@ def cmd_block_check(target):
                 "weight": blk["weight"],
                 "confirmations": blk["confirmations"],
                 "previousblockhash": blk.get("previousblockhash"),
-            }
-            if first_block is None:
-                first_block = blk
+            }, blk
         except Exception as exc:
-            results[name] = {"error": str(exc)}
+            return name, {"error": str(exc)}, None
+
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        fetched = list(pool.map(fetch_blk, nodes.items()))
+
+    results = {}
+    first_block = None
+    for name, info, blk in fetched:
+        results[name] = info
+        if first_block is None and blk is not None:
+            first_block = blk
 
     hashes = {v["hash"] for v in results.values() if "hash" in v}
     errors = [k for k, v in results.items() if "error" in v]
@@ -216,25 +283,38 @@ def cmd_block_check(target):
 
 def cmd_mempool():
     nodes = active_nodes()
+
+    def fetch_mp(item):
+        name, node = item
+        cmd = f"{CLI_PATH} -regtest getmempoolinfo && echo {SEP} && {CLI_PATH} -regtest getrawmempool true"
+        try:
+            parts = run_node(name, node, cmd).split(SEP)
+            info = json.loads(parts[0].strip())
+            raw = json.loads(parts[1].strip())
+            return name, info, raw, None
+        except Exception as exc:
+            return name, None, {}, str(exc)
+
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        fetched = list(pool.map(fetch_mp, nodes.items()))
+
     per_node = {}
     tx_presence = {}
-    for name, node in nodes.items():
-        try:
-            info = json.loads(cli_node(name, node, "getmempoolinfo"))
-            raw = json.loads(cli_node(name, node, "getrawmempool", "true"))
-            per_node[name] = {"info": info, "count": len(raw)}
-            for txid, meta in raw.items():
-                entry = tx_presence.setdefault(txid, {
-                    "txid": txid,
-                    "vsize": meta.get("vsize"),
-                    "weight": meta.get("weight"),
-                    "fee_btq": meta.get("fees", {}).get("base"),
-                    "time": meta.get("time"),
-                    "nodes": [],
-                })
-                entry["nodes"].append(name)
-        except Exception as exc:
-            per_node[name] = {"error": str(exc), "count": 0}
+    for name, info, raw, err in fetched:
+        if err:
+            per_node[name] = {"error": err, "count": 0}
+            continue
+        per_node[name] = {"info": info, "count": len(raw)}
+        for txid, meta in raw.items():
+            entry = tx_presence.setdefault(txid, {
+                "txid": txid,
+                "vsize": meta.get("vsize"),
+                "weight": meta.get("weight"),
+                "fee_btq": meta.get("fees", {}).get("base"),
+                "time": meta.get("time"),
+                "nodes": [],
+            })
+            entry["nodes"].append(name)
     tx_list = sorted(tx_presence.values(), key=lambda x: x.get("time") or 0, reverse=True)
     print(json.dumps({"nodes": per_node, "txs": tx_list}))
 

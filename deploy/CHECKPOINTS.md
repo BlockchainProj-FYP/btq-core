@@ -8,18 +8,17 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 **Completed task:** Redesigned `BlockchainProj-FYP/Frontend` into a visual,
 low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, fixed
-`NetworkTopologySvg` text/pill overlaps and Abyaan region label, parallelized
-`deploy/tx_workload.py collect_status()` with `ThreadPoolExecutor` (reducing
-`/api/testbed/wallets` latency to `2.40s`) plus added a `Wallets.jsx` loading
-indicator, and enriched `deploy/analyze_baseline.py` JSON run summaries and
-per-block weights.
+`NetworkTopologySvg` overlaps, parallelized both `deploy/tx_workload.py
+collect_status()` (`2.40s`) and `deploy/cluster_inspect.py` (`peers`/`block-check`/
+`mempool` `~0.69s`, `status` `5.81s`), added Express TTL/in-flight deduplication
+in `server.js` (`0.002s` warm) plus client-side `cacheStore.js` instant revisit
+state, and enriched `deploy/analyze_baseline.py` JSON outputs.
 
-**Evidence:** `oxlint` passed (`0` errors across `24` files) and `vite build`
-completed in `188ms` (`dist/assets/index-B1bnw17K.js`); `btq-dashboard.service`
-is `active` on VM 145 (`127.0.0.1:4000`); `/api/testbed/wallets` returned HTTP
-`200` in `2.40s`, `/api/experiments/runs` returned `22` enriched runs,
-`/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks, and
-`deploy/mesh_check.py` passed.
+**Evidence:** `oxlint` (`0` errors across `25` files) and `vite build`
+(`198ms`, `dist/assets/index-EkP7TP98.js`); `btq-dashboard.service` `active` on
+VM 145 (`127.0.0.1:4000`); `/api/cluster/peers` `0.69s`, `block-check` `0.69s`,
+`mempool` `0.69s`, `status` (`?fresh=1` `5.81s`, warm `0.002s`),
+`/api/testbed/wallets` `2.40s`, and `deploy/mesh_check.py` `PASS`.
 
 **Scope of this result:** Full control-plane integration and live service
 hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
