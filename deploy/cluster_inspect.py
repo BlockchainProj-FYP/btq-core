@@ -324,15 +324,31 @@ def cmd_mine(origin, blocks, seed, address):
     if origin != "all" and origin not in nodes:
         raise RuntimeError(f"Unknown node: {origin}")
     rng = random.Random(seed)
-    names = list(nodes.keys())
+    names = list(nodes.keys()) if origin == "all" else [origin]
+    node_addrs = {}
+    if not address or address == DEFAULT_ADDR:
+        for n in set(names):
+            try:
+                loaded = json.loads(cli_node(n, nodes[n], "listwallets"))
+                if "miner" not in loaded:
+                    try:
+                        cli_node(n, nodes[n], "loadwallet", "miner")
+                    except RuntimeError:
+                        cli_node(n, nodes[n], "createwallet", "miner")
+                node_addrs[n] = cli_node(n, nodes[n], "-rpcwallet=miner", "getnewaddress", "mining", "bech32")
+            except Exception:
+                node_addrs[n] = DEFAULT_ADDR
+
     mined = []
     for _ in range(blocks):
-        miner = rng.choice(names) if origin == "all" else origin
-        args = [f"-rpcwallet=miner", "generatetoaddress", 1, address] if miner == "node1" else [
-            "generatetoaddress", 1, address
-        ]
-        bhash = json.loads(cli_node(miner, nodes[miner], *args))[0]
-        mined.append({"miner": miner, "hash": bhash})
+        miner = rng.choice(names)
+        payout = address if (address and address != DEFAULT_ADDR) else node_addrs.get(miner, DEFAULT_ADDR)
+        args = ["-rpcwallet=miner", "generatetoaddress", 1, payout]
+        try:
+            bhash = json.loads(cli_node(miner, nodes[miner], *args))[0]
+        except RuntimeError:
+            bhash = json.loads(cli_node(miner, nodes[miner], "generatetoaddress", 1, payout))[0]
+        mined.append({"miner": miner, "hash": bhash, "payout": payout})
     print(json.dumps({"blocks": mined, "count": len(mined)}))
 
 

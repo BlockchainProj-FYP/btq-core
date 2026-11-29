@@ -73,6 +73,18 @@ def setup_db(conn):
         PRIMARY KEY (block_id, run_id)
     )
     """)
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS fork_blocks (
+        block_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        height INTEGER,
+        branchlen INTEGER,
+        status TEXT NOT NULL,
+        origin_node TEXT,
+        seen_on_nodes TEXT,
+        PRIMARY KEY (block_id, run_id)
+    )
+    """)
     conn.commit()
 
 
@@ -144,7 +156,7 @@ def fetch_logs():
             print(f"Warning: Failed to fetch log from {node_id} ({ip}): {res.stderr.decode().strip()}")
 
 
-def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None):
+def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None, fork_rows=None):
     conn = sqlite3.connect(DB_PATH)
     setup_db(conn)
     cur = conn.cursor()
@@ -172,12 +184,26 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=Non
 
     stats_rows = fetch_block_stats(block_ids, run_id)
     origin_rows = [(bid, run_id, node) for bid, node in (block_origins or {}).items()]
+    f_tuples = [
+        (
+            r["block_id"],
+            run_id,
+            r.get("height"),
+            r.get("branchlen", 0),
+            r.get("status", "active"),
+            r.get("origin_node"),
+            json.dumps(r.get("seen_on_nodes") or []),
+        )
+        for r in (fork_rows or [])
+    ]
 
     cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
     cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
     cur.executemany("INSERT OR REPLACE INTO block_stats VALUES (?, ?, ?, ?, ?, ?, ?)", stats_rows)
     if origin_rows:
         cur.executemany("INSERT OR REPLACE INTO block_origins VALUES (?, ?, ?)", origin_rows)
+    if f_tuples:
+        cur.executemany("INSERT OR REPLACE INTO fork_blocks VALUES (?, ?, ?, ?, ?, ?, ?)", f_tuples)
     cur.execute(
         "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision) VALUES (?, ?, ?, ?, ?)",
         (run_id, origin, seed, mean_interval, git_revision()),
@@ -257,6 +283,7 @@ def main():
     parser.add_argument("run_id", nargs="?", default="E0_initial", help="Unique run identifier")
     parser.add_argument("--origin", help="Mining origin node (e.g. node1, or 'all' with --block-origins-json)")
     parser.add_argument("--block-origins-json", help="JSON mapping {block_hash: miner_node}")
+    parser.add_argument("--forks-json", help="JSON list of accepted/unaccepted fork block records")
     parser.add_argument("--seed", type=int, help="Random seed used for block schedule")
     parser.add_argument("--mean-interval", type=float, help="Mean block interval in seconds")
     parser.add_argument("--skip-fetch", action="store_true", help="Ingest existing logs without SCP")
@@ -267,6 +294,11 @@ def main():
         with open(args.block_origins_json, "r") as f:
             block_origins = json.load(f)
 
+    fork_rows = None
+    if args.forks_json:
+        with open(args.forks_json, "r") as f:
+            fork_rows = json.load(f)
+
     if not args.skip_fetch:
         fetch_logs()
     ingest(
@@ -275,6 +307,7 @@ def main():
         seed=args.seed,
         mean_interval=args.mean_interval,
         block_origins=block_origins,
+        fork_rows=fork_rows,
     )
 
 

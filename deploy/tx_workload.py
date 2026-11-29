@@ -173,9 +173,44 @@ def matches_addr_type(utxo, addr_type):
     return kind == addr_type
 
 
-def fee_for_tx(addr_type, n_in, n_out):
+def estimate_vbytes(addr_type, n_in, n_out):
+    per_in = 1250 if addr_type == "p2mr" else 74
+    return 12 + per_in * max(1, n_in) + 36 * max(1, n_out)
+
+
+def pick_fee_rate(rng, profile):
+    tiers = profile.get("fee_rate_tiers") or {
+        "economy": {"weight": 0.30, "sat_vb_range": [1.5, 4.0]},
+        "standard": {"weight": 0.50, "sat_vb_range": [8.0, 18.0]},
+        "urgent": {"weight": 0.20, "sat_vb_range": [25.0, 75.0]},
+    }
+    names = list(tiers.keys())
+    weights = [tiers[k]["weight"] for k in names]
+    tier = rng.choices(names, weights=weights, k=1)[0]
+    lo, hi = tiers[tier]["sat_vb_range"]
+    return tier, round(rng.uniform(lo, hi), 2)
+
+
+def fee_for_tx(addr_type, n_in, n_out, fee_rate_sat_vb=None):
+    if fee_rate_sat_vb is not None:
+        vbytes = estimate_vbytes(addr_type, n_in, n_out)
+        sats = max(int(round(vbytes * fee_rate_sat_vb)), int(round(vbytes * 1.25)))
+        return round(sats / 100_000_000, 8)
     per_in = 0.0005 if addr_type == "p2mr" else 0.00004
     return round(per_in * n_in + 0.00002 * n_out, 8)
+
+
+def ensure_miner_addresses(nodes):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def init_one(item):
+        host, nd = item
+        ensure_wallet(host, nd, "miner")
+        addr = cli_node(host, nd, "miner", "getnewaddress", "mining", "bech32")
+        return host, addr
+
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        return dict(pool.map(init_one, nodes.items()))
 
 
 def allocate_counts(total, weights):
@@ -224,7 +259,7 @@ def setup_pool(addr_type="mixed", scale=1.0, seed=7):
     nodes = active_nodes()
     profile = load_profile()
     rng = random.Random(seed)
-    ensure_wallet("node1", nodes["node1"], "miner")
+    ensure_miner_addresses(nodes)
 
     per_node_reqs = {n: [] for n in nodes}
     per_node_amounts = {n: [] for n in nodes}
@@ -480,6 +515,8 @@ class TxGenerator:
         self.error_samples = []
         self.shape_counts = Counter()
         self.role_counts = Counter()
+        self.fee_tier_counts = Counter()
+        self.fee_rates = []
 
     def start(self):
         out_weights = self.profile["output_address_weights"] if self.addr_type == "mixed" else {self.addr_type: 1.0}
@@ -612,11 +649,17 @@ class TxGenerator:
             shape, n_in, n_out = self._pick_shape_for_role(role, pool)
             inputs = self._pop_inputs(pool, shape, n_in, n_out)
             total_in = sum(float(u["amount"]) for u in inputs)
-            fee = fee_for_tx(self.addr_type, len(inputs), n_out)
+            fee_tier, sat_vb = pick_fee_rate(self.rng, self.profile)
+            fee = fee_for_tx(self.addr_type, len(inputs), n_out, fee_rate_sat_vb=sat_vb)
+            max_fee = round(total_in * 0.25, 8)
+            if fee > max_fee:
+                fee = max(fee_for_tx(self.addr_type, len(inputs), n_out, fee_rate_sat_vb=1.5), min(fee, max_fee))
             spendable = round(total_in - fee, 8)
             while spendable < 0.0001 * n_out and n_out > 1:
                 n_out -= 1
-                fee = fee_for_tx(self.addr_type, len(inputs), n_out)
+                fee = fee_for_tx(self.addr_type, len(inputs), n_out, fee_rate_sat_vb=sat_vb)
+                if fee > max_fee:
+                    fee = fee_for_tx(self.addr_type, len(inputs), n_out, fee_rate_sat_vb=1.5)
                 spendable = round(total_in - fee, 8)
             if spendable < 0.0001:
                 continue
@@ -635,6 +678,8 @@ class TxGenerator:
                     self.sent += 1
                     self.shape_counts[shape] += 1
                     self.role_counts[role] += 1
+                    self.fee_tier_counts[fee_tier] += 1
+                    self.fee_rates.append(sat_vb)
                 else:
                     self.errors += 1
                     if len(self.error_samples) < 5:
@@ -660,11 +705,18 @@ class TxGenerator:
             except (OSError, subprocess.TimeoutExpired):
                 proc.kill()
                 proc.wait()
+        rates_sorted = sorted(self.fee_rates)
         return {
             "sent": self.sent,
             "errors": self.errors,
             "roles": dict(self.role_counts),
             "shapes": dict(self.shape_counts),
+            "fee_tiers": dict(self.fee_tier_counts),
+            "fee_sat_vb": {
+                "min": rates_sorted[0],
+                "p50": rates_sorted[len(rates_sorted) // 2],
+                "max": rates_sorted[-1],
+            } if rates_sorted else None,
             "error_samples": self.error_samples,
         }
 

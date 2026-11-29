@@ -315,6 +315,18 @@ private configuration out of Git.
   - `btq-dashboard.service` is `active` on VM 145 (`127.0.0.1:4000`).
   - `GET /`, `/images/hero-mesh.jpg` (`561717` B), and `/images/p2mr-concept.jpg` (`482316` B) returned HTTP `200`; `/api/testbed/wallet-map` (`1,518` addresses), `/api/blocks/height/757` (`10` verbosity-3 txs), `/api/cluster/peers` (`0.69s`), `block-check` (`0.69s`), `/api/testbed/wallets` (`2.40s`), and `deploy/mesh_check.py` (`PASS`).
 
+---
+
+### Checkpoint: 4-Node Competing Poisson Mining, Fee Tiers & Fork Telemetry (`E1_compete_smoke`)
+- **Problem / Goal:** Previously, all telemetry blocks were generated sequentially by a central loop with `2s` gaps (zero racing or unaccepted blocks), fees used a static `10 sat/vB` rate, and `node2`–`node4` mined to `node1`'s single fallback address.
+- **Changes Made:**
+  1. Audited live `btq.conf` and mempool settings across `node1`–`node4` (all matched `render_conf.py`, `minrelaytxfee=1e-05`, `fullrbf=True`).
+  2. Added `fee_rate_tiers` (`economy 1.5–4.0`, `standard 8.0–18.0`, `urgent 25.0–75.0 sat/vB`) to `deploy/workload_profile.yaml` and `deploy/tx_workload.py`, plus `ensure_miner_addresses()` so `node1`–`node4` each maintain their own `miner` wallet and payout address.
+  3. Updated `deploy/cluster_inspect.py cmd_mine()` and `deploy/run_telemetry.py` (`--compete` spawning 4 concurrent persistent local/SSH Poisson miner workers + `collect_fork_report()` gathering `getchaintips` and mainchain status).
+  4. Added `fork_blocks` table and `--forks-json` to `deploy/aggregate.py`, added `forks` summary (`accepted`, `unaccepted`, `stale_rate_pct`, `by_origin`) to `deploy/analyze_baseline.py`, and exposed `--compete` + stale summary in `Frontend`.
+- **Verification:**
+  - `deploy/run_telemetry.py E1_compete_smoke --compete --blocks 25 --seed 42 --mean-interval 0.25 --tx-rate 6 --tx-type mixed --clock-gate-ms 2.5`: passed pre/post `chronyc` and `mesh_check`; emitted `69` txs (`0` errors; `fee_sat_vb` `min=1.56`, `p50=14.15`, `max=71.73`); mined `25` competing blocks (`node1=8`, `node2=6`, `node3=6`, `node4=5`) producing `22` accepted blocks and `3` unaccepted `valid-fork` blocks (`12.00%` stale rate); ingested `88` `block_events`, `522` `tx_events` (`0` gaps).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

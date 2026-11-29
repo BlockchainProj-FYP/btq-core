@@ -82,3 +82,13 @@ batch_and_consolidation:
     p50: 3.5
     p90: 8.2
     max: 30
+fee_rate_tiers:
+  economy:
+    weight: 0.30
+    sat_vb_range: [1.5, 4.0]
+  standard:
+    weight: 0.50
+    sat_vb_range: [8.0, 18.0]
+  urgent:
+    weight: 0.20
+    sat_vb_range: [25.0, 75.0]

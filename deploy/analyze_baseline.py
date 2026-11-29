@@ -260,6 +260,52 @@ def collect_delta_breakdown(cur, run_id, origin_override=None):
     }
 
 
+def fetch_fork_summary(cur, run_id):
+    if not table_exists(cur, "fork_blocks"):
+        return None
+    rows = cur.execute(
+        """
+        SELECT block_id, height, branchlen, status, origin_node, seen_on_nodes
+        FROM fork_blocks
+        WHERE run_id = ?
+        ORDER BY height ASC, status ASC
+        """,
+        (run_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    accepted = 0
+    unaccepted = 0
+    by_origin = {}
+    unaccepted_list = []
+    for bid, h, blen, status, origin, seen in rows:
+        key = origin or "unknown"
+        st = by_origin.setdefault(key, {"accepted": 0, "unaccepted": 0})
+        if status == "active":
+            accepted += 1
+            st["accepted"] += 1
+        else:
+            unaccepted += 1
+            st["unaccepted"] += 1
+            unaccepted_list.append({
+                "block_id": bid,
+                "height": h,
+                "branchlen": blen,
+                "status": status,
+                "origin_node": origin,
+                "seen_on": json.loads(seen) if seen else [],
+            })
+    total = accepted + unaccepted
+    return {
+        "mined_total": total,
+        "accepted": accepted,
+        "unaccepted": unaccepted,
+        "stale_rate_pct": round((unaccepted / total) * 100.0, 2) if total else 0.0,
+        "by_origin": dict(sorted(by_origin.items())),
+        "unaccepted_blocks": unaccepted_list,
+    }
+
+
 def list_runs(as_json=False):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
@@ -287,6 +333,7 @@ def list_runs(as_json=False):
         meta = run_meta.get(run_id, {})
         tx_summary = fetch_tx_summary(cur, run_id)
         stats = fetch_block_stats_summary(cur, run_id)
+        forks = fetch_fork_summary(cur, run_id)
         breakdown = collect_delta_breakdown(cur, run_id)
         out.append({
             "run_id": run_id,
@@ -301,6 +348,7 @@ def list_runs(as_json=False):
             "mean_interval_s": meta.get("mean_interval_s"),
             "git_revision": meta.get("git_revision"),
             "block_stats": stats,
+            "forks": {k: v for k, v in forks.items() if k != "unaccepted_blocks"} if forks else None,
             "lan": summarize(breakdown["lan_deltas"]),
             "wan": summarize(breakdown["wan_deltas"]),
             "network": summarize(breakdown["non_origin_deltas"]),
@@ -324,6 +372,7 @@ def build_report(run_id="E0_baseline", origin_override=None):
     rows = breakdown["rows"]
     tx_summary = fetch_tx_summary(cur, run_id)
     stats_summary = fetch_block_stats_summary(cur, run_id)
+    fork_summary = fetch_fork_summary(cur, run_id)
     stats_map = fetch_block_stats_map(cur, run_id)
     block_order = {
         b_id: idx
@@ -368,6 +417,7 @@ def build_report(run_id="E0_baseline", origin_override=None):
         "total_block_events": len(rows),
         "block_gaps": gaps,
         "block_stats": stats_summary,
+        "forks": fork_summary,
         "mined_blocks_by_origin": dict(sorted(breakdown["miner_counts"].items())),
         "per_node": per_node,
         "lan": summarize(breakdown["lan_deltas"]),
@@ -422,6 +472,16 @@ def analyze(run_id="E0_baseline", origin_override=None, as_json=False):
             f"Avg Size: {bs['avg_size']:.1f} B | Avg Stripped: {bs['avg_stripped']:.1f} B | "
             f"Avg Weight: {bs['avg_weight']:.1f} WU (Max: {bs['max_weight']} WU)\n"
         )
+    if report.get("forks"):
+        fk = report["forks"]
+        print(
+            f"--- Competing Miners & Fork Summary ---\n"
+            f"  Mined: {fk['mined_total']} | Accepted: {fk['accepted']} | "
+            f"Unaccepted (Stale/Fork): {fk['unaccepted']} ({fk['stale_rate_pct']:.2f}%)"
+        )
+        for node, counts in fk["by_origin"].items():
+            print(f"    {node}: accepted={counts['accepted']}, unaccepted={counts['unaccepted']}")
+        print()
 
     if len(report["mined_blocks_by_origin"]) > 1:
         print(f"--- Mined Blocks by Origin ---\n  {report['mined_blocks_by_origin']}\n")

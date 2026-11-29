@@ -6,29 +6,32 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Created the `/` Landing & Interactive Tutorial hub in
-`BlockchainProj-FYP/Frontend` (`Landing.jsx` + `TutorialDeck.jsx`), featuring
-generated dark-mode hero/P2MR artwork (`hero-mesh.jpg`, `p2mr-concept.jpg`), an
-extensive overview of the testbed idea and `E0`/`E1`/`E2` experiment goals, and
-an 8-step swipable page-in-page browser walkthrough with SVG highlight circles,
-curved directional arrows, numbered callouts, and direct deep-link buttons; moved
-`Cluster Overview & Topology` to `/cluster` (aliased at `/overview`).
+**Completed task:** Implemented realistic Bitcoin/BTQ mining competition and
+fee-rate dynamics across `node1`–`node4`: added `fee_rate_tiers` (`economy`
+`1.5–4.0`, `standard` `8.0–18.0`, `urgent` `25.0–75.0 sat/vB`) and per-node
+`miner` wallet distribution in `deploy/tx_workload.py`, `cluster_inspect.py`,
+and `workload_profile.yaml`; added 4-thread independent Poisson mining competition
+(`--compete`) and `getchaintips` stale/unaccepted fork capture in
+`deploy/run_telemetry.py`, `aggregate.py` (`fork_blocks` table), and
+`analyze_baseline.py` (`forks` summary); and wired `--compete` + fork metrics
+into the `TestRunner` / `Analytics` dashboard views.
 
-**Evidence:** `oxlint` (`0` errors across `28` files) and `vite build`
-(`199ms`); `btq-dashboard.service` `active` on VM 145 (`127.0.0.1:4000`);
-`GET /`, `GET /images/hero-mesh.jpg` (`561,717` B), and
-`GET /images/p2mr-concept.jpg` (`482,316` B) returned HTTP `200`;
-`deploy/mesh_check.py` `PASS`.
+**Evidence:** Verified live run `E1_compete_smoke` (`--compete --blocks 25
+--mean-interval 0.25 --tx-rate 6 --tx-type mixed`): passed pre/post `chronyc`
+(`<= 0.210 ms`) and `mesh_check.py`; `TxGenerator` sent `69` txs (`0` errors;
+`fee_tiers`: `standard=35`, `economy=19`, `urgent=15`; `sat/vB`: `min=1.56`,
+`p50=14.15`, `max=71.73`); `25` competing blocks mined across all 4 nodes (`node1=8`,
+`node2=6`, `node3=6`, `node4=5`) yielding `22` accepted mainchain blocks and
+`3` unaccepted `valid-fork` blocks (`12.00%` stale rate, `node4: unaccepted=3`)
+with `88` `block_events`, `522` `tx_events` (`0` gaps).
 
-**Scope of this result:** Full control-plane integration and live service
-hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
-and multi-seed Condition E1 (`mixed`) vs Condition E2 (`p2mr`) experiments can
-now be launched and inspected either from the CLI or the dashboard.
+**Scope of this result:** Verified competitive 4-node Poisson block generation,
+genuine stale/unaccepted fork capture, per-node miner reward payouts, and
+variable `sat/vB` mempool fee spreads on the live `v0.6.0` cluster.
 
-**Next task:** Run the multi-seed Condition E1 (`--tx-type mixed`) and
-Condition E2 (`--tx-type p2mr`) suites across the role-based wallets on `v0.6.0`
-(via `deploy/run_telemetry.py` or the dashboard Test Runner) and compare them in
-Experiment Analytics.
+**Next task:** Audit higher-throughput tx saturation (target `100+ tx/blk`) and
+then run matched multi-seed Condition `E1` (`mixed`) vs. Condition `E2` (`p2mr`)
+competing-miner suites on `v0.6.0`.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -66,8 +69,8 @@ operator.
 | Upgrade 4-VM mesh to `v0.6.0` (Dilithium5) | Rebased `deploy/README.md` onto `ff0e695e9` (`btq-ag` `release/v0.6.0-testnet`), rebuilt `btqd` and `btq-cli` on `node1`–`node4`, and restarted systemd services. | All 4 nodes report `BTQ Core version v0.6.0`, `source_tree=b6d4887fc3d7`, height `605`, `unique_peers=3`, and `mesh_check.py` `PASS`. |
 | Mainnet-sampled mixed E1 profile | Added `deploy/sample_mainnet.py` + `deploy/workload_profile.yaml` (`mempool.space` blocks `977982–977996`, 1,271 txs), added `mixed` multi-shape tx generation, and ran `E1_mixed_smoke`. | 64 multi-shape txs (`0` errors) across `bech32`/`bech32m`/`p2sh-segwit`/`legacy`; 15 blocks (`Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 45.944\text{ ms}$. |
 | Role-based wallet calibration (`E1_cal_smoke`) | Extended `sample_mainnet.py` (`blocks 977993–978002`, 616 txs / 1,105 outputs), documented sources in `WORKLOAD_SOURCES.md`, refactored `tx_workload.py` into unequal role wallets with heavy-tailed UTXOs, and ran `E1_cal_smoke`. | `520` role UTXOs funded; `60` txs (`0` errors: `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), `15` blocks (`Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 19.172\text{ ms}$. |
-| Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, and node-switched single-node pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors) and `vite build` passed; systemd unit `active (running)`; all cluster, wallet, dry-run tx, experiment report/pair, and `node2` SSH RPC endpoints returned HTTP `200`; `mesh_check.py` `PASS` at height `757`. |
-| Visual UI overhaul & Past Telemetry Explorer | Refactored `Frontend` into a 5-hub shell with collapsible Activity Drawer; added custom SVG visualizations (`NetworkTopologySvg`, `CrossRunBarSvg`, `LatencyRangeSvg`, `BlockTimelineSvg`, `SkewVectorSvg`, `StackedBar`) and `HowItWorks`; enriched `analyze_baseline.py` run summaries and block weights; aligned `Mining`/`TestRunner` options with `server.js`. | `oxlint` (`0` errors), `vite build` (`199ms`), `btq-dashboard.service` `active`, `/api/experiments/runs` (`22` runs with `wan`/`lan`/`tx` summaries), `/api/experiments/runs/E1_cal_smoke` (`15` weighted blocks), and `mesh_check.py` `PASS`. |
+| Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, `Landing`/`TutorialDeck`, and node-switched RPC pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors), `vite build`, `/api/testbed/wallet-map` (`1,518` addrs), `/images/*` HTTP `200`, and `mesh_check.py` `PASS`. |
+| Competing 4-node Poisson miners & fee market (`E1_compete_smoke`) | Added `fee_rate_tiers` (`1.5–75 sat/vB`), per-node `miner` wallets on `node1`–`node4`, `--compete` concurrent miner workers in `run_telemetry.py`, and `fork_blocks` ingestion/reporting in `aggregate.py` + `analyze_baseline.py` + dashboard UI. | `E1_compete_smoke`: `69` txs (`0` errors, `1.56–71.73 sat/vB`); `25` competing blocks -> `22` accepted, `3` unaccepted `valid-fork` (`12.00%` stale rate); `0` ZMQ gaps; `mesh_check.py` `PASS`. |
 
 ## Update after the next task
 
