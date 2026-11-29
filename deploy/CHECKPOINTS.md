@@ -12,13 +12,16 @@ low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, fixed
 collect_status()` (`2.40s`) and `deploy/cluster_inspect.py` (`peers`/`block-check`/
 `mempool` `~0.69s`, `status` `5.81s`), added Express TTL/in-flight deduplication
 in `server.js` (`0.002s` warm) plus client-side `cacheStore.js` instant revisit
-state, and enriched `deploy/analyze_baseline.py` JSON outputs.
+state, fixed `Mining.jsx` `chain.tip` display + added `?slim=1` `/api/blocks`
+(`2.6 KB`, `0.007s`) and awaited tip refresh after `mine`, and enriched
+`deploy/analyze_baseline.py` JSON outputs.
 
 **Evidence:** `oxlint` (`0` errors across `25` files) and `vite build`
-(`198ms`, `dist/assets/index-EkP7TP98.js`); `btq-dashboard.service` `active` on
-VM 145 (`127.0.0.1:4000`); `/api/cluster/peers` `0.69s`, `block-check` `0.69s`,
-`mempool` `0.69s`, `status` (`?fresh=1` `5.81s`, warm `0.002s`),
-`/api/testbed/wallets` `2.40s`, and `deploy/mesh_check.py` `PASS`.
+(`201ms`, `dist/assets/index-DCSLMLil.js`); `btq-dashboard.service` `active` on
+VM 145 (`127.0.0.1:4000`); `/api/blocks?limit=15&slim=1` `0.007s` (`2672` B),
+`/api/cluster/peers` `0.69s`, `block-check` `0.69s`, `mempool` `0.69s`,
+`status` (`?fresh=1` `5.81s`, warm `0.002s`), `/api/testbed/wallets` `2.40s`,
+and `deploy/mesh_check.py` `PASS`.
 
 **Scope of this result:** Full control-plane integration and live service
 hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
