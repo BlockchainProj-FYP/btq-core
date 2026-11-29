@@ -336,6 +336,58 @@ def cmd_mine(origin, blocks, seed, address):
     print(json.dumps({"blocks": mined, "count": len(mined)}))
 
 
+def cmd_wallet_map():
+    import textwrap
+    nodes = active_nodes()
+    script = textwrap.dedent(f"""\
+        import json, subprocess
+        cli = {CLI_PATH!r}
+        wallets = json.loads(subprocess.check_output([cli, '-regtest', 'listwallets'], text=True))
+        out = {{}}
+        for w in wallets:
+            addrs = set()
+            for call in (['listreceivedbyaddress', '0', 'true'], ['listunspent', '0', '9999999']):
+                try:
+                    for row in json.loads(subprocess.check_output([cli, '-regtest', f'-rpcwallet={{w}}', *call], text=True)):
+                        if row.get('address'):
+                            addrs.add(row['address'])
+                except Exception:
+                    pass
+            try:
+                for grp in json.loads(subprocess.check_output([cli, '-regtest', f'-rpcwallet={{w}}', 'listaddressgroupings'], text=True)):
+                    for entry in grp:
+                        if isinstance(entry, list) and entry:
+                            addrs.add(entry[0])
+            except Exception:
+                pass
+            out[w] = sorted(addrs)
+        print(json.dumps(out))
+    """)
+
+    def fetch_node_addrs(item):
+        name, node = item
+        argv = ["python3", "-"] if name == "node1" else [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", node["ssh_host"], "python3 -"
+        ]
+        try:
+            proc = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=25, check=False)
+            if proc.returncode:
+                return name, {}
+            return name, json.loads(proc.stdout)
+        except Exception:
+            return name, {}
+
+    with ThreadPoolExecutor(max_workers=len(nodes) or 1) as pool:
+        fetched = list(pool.map(fetch_node_addrs, nodes.items()))
+
+    addr_map = {}
+    for node_name, wdict in fetched:
+        for wallet_name, addrs in wdict.items():
+            for a in addrs:
+                addr_map[a] = {"node": node_name, "wallet": wallet_name}
+    print(json.dumps({"addresses": addr_map, "count": len(addr_map)}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -344,6 +396,7 @@ def main():
     p_blk = sub.add_parser("block-check")
     p_blk.add_argument("--target", default="", help="Block height or hash (default: tip)")
     sub.add_parser("mempool")
+    sub.add_parser("wallet-map")
     p_mine = sub.add_parser("mine")
     p_mine.add_argument("--node", default="node1", help="node1..4 or all")
     p_mine.add_argument("--blocks", type=int, default=1)
@@ -359,6 +412,8 @@ def main():
         cmd_block_check(args.target)
     elif args.cmd == "mempool":
         cmd_mempool()
+    elif args.cmd == "wallet-map":
+        cmd_wallet_map()
     elif args.cmd == "mine":
         cmd_mine(args.node, args.blocks, args.seed, args.address)
 

@@ -6,22 +6,18 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Redesigned `BlockchainProj-FYP/Frontend` into a visual,
-low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, fixed
-`NetworkTopologySvg` overlaps, parallelized both `deploy/tx_workload.py
-collect_status()` (`2.40s`) and `deploy/cluster_inspect.py` (`peers`/`block-check`/
-`mempool` `~0.69s`, `status` `5.81s`), added Express TTL/in-flight deduplication
-in `server.js` (`0.002s` warm) plus client-side `cacheStore.js` instant revisit
-state, fixed `Mining.jsx` `chain.tip` display + added `?slim=1` `/api/blocks`
-(`2.6 KB`, `0.007s`) and awaited tip refresh after `mine`, and enriched
-`deploy/analyze_baseline.py` JSON outputs.
+**Completed task:** Added block transaction flow visibility directly on click in
+both `Blocks` and `Mining` (verbosity-3 `getblock` + `/api/blocks/height/:height`
+lookup), added `cluster_inspect.py wallet-map` (`/api/testbed/wallet-map`, `1,518`
+addresses mapped across `node1`–`node4` in `0.85s`), and created `TxFlowTable.jsx`
+with shortened txid/address formatting (`xxxx…yyyy`), sender/recipient `node/wallet`
+badges, amounts, and fees.
 
-**Evidence:** `oxlint` (`0` errors across `25` files) and `vite build`
-(`201ms`, `dist/assets/index-DCSLMLil.js`); `btq-dashboard.service` `active` on
-VM 145 (`127.0.0.1:4000`); `/api/blocks?limit=15&slim=1` `0.007s` (`2672` B),
-`/api/cluster/peers` `0.69s`, `block-check` `0.69s`, `mempool` `0.69s`,
-`status` (`?fresh=1` `5.81s`, warm `0.002s`), `/api/testbed/wallets` `2.40s`,
-and `deploy/mesh_check.py` `PASS`.
+**Evidence:** `oxlint` (`0` errors across `26` files) and `vite build`
+(`199ms`); `btq-dashboard.service` `active` on VM 145 (`127.0.0.1:4000`);
+`/api/testbed/wallet-map` mapped `1,518` addresses, `/api/blocks/height/757`
+returned `10` verbosity-3 txs with `prevout` sender addresses/amounts, and
+`deploy/mesh_check.py` `PASS`.
 
 **Scope of this result:** Full control-plane integration and live service
 hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed

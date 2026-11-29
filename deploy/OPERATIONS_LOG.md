@@ -308,10 +308,11 @@ private configuration out of Git.
   5. Fixed `NetworkTopologySvg` text and diagonal ping-pill overlaps, parallelized `tx_workload.py collect_status()` with `ThreadPoolExecutor`, and added a loading banner to `Wallets.jsx`.
   6. Parallelized `deploy/cluster_inspect.py` (`status`, `peers`, `block-check`, `mempool`) with `ThreadPoolExecutor` + batched node shell commands, added server-side TTL + in-flight deduplication (`cachedCall`) in `server.js`, and added client `cacheStore.js` across `App`, `Overview`, `MeshPeers`, `Mempool`, `Wallets`, and `Analytics` for instant page revisits.
   7. Added `?slim=1` header-only projection to `/api/blocks` (`2672 B` vs `243 KB` full blocks), awaited `refreshBlockCache()` in `POST /api/testbed/mine`, and fixed `Mining.jsx` reading numeric `chain.tip` instead of `chain.blocks[0]` metadata plus wired `cacheStore.js`.
+  8. Added `deploy/cluster_inspect.py wallet-map` + `/api/testbed/wallet-map`, switched `refreshBlockCache()` to `getblock(..., 3)` (`vin[].prevout`) with `/api/blocks/height/:height` fallback, created `TxFlowTable.jsx` (`shortId`, sender/recipient `node/wallet` attribution, amounts, fees), and made blocks clickable directly in both `Blocks.jsx` (positioned immediately under the ribbon) and `Mining.jsx`.
 - **Verification:**
-  - `oxlint` passed (`0` errors on 25 files); `vite build` succeeded in `201ms`.
+  - `oxlint` passed (`0` errors on 26 files); `vite build` succeeded in `199ms`.
   - `btq-dashboard.service` is `active` on VM 145 (`127.0.0.1:4000`).
-  - `/api/blocks?limit=15&slim=1` (`0.007s`, `2672` B), `/api/cluster/peers` (`0.69s`), `block-check` (`0.69s`), `mempool` (`0.69s`), `status` (`?fresh=1` `5.81s`, warm `0.002s`), `/api/testbed/wallets` (`2.40s`), `/api/experiments/runs` (`22` runs), `/api/experiments/runs/E1_cal_smoke` (`15` weighted blocks), and `deploy/mesh_check.py` (`PASS`).
+  - `/api/testbed/wallet-map` returned `1,518` mapped addresses across `node1`–`node4`; `/api/blocks/height/757` returned `10` verbosity-3 txs with `prevout` sender addresses and values; `/api/blocks?limit=15&slim=1` (`0.007s`), `/api/cluster/peers` (`0.69s`), `block-check` (`0.69s`), `mempool` (`0.69s`), `/api/testbed/wallets` (`2.40s`), and `deploy/mesh_check.py` (`PASS`).
 
 ## How to maintain this log
 
