@@ -6,32 +6,28 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Implemented realistic Bitcoin/BTQ mining competition and
-fee-rate dynamics across `node1`–`node4`: added `fee_rate_tiers` (`economy`
-`1.5–4.0`, `standard` `8.0–18.0`, `urgent` `25.0–75.0 sat/vB`) and per-node
-`miner` wallet distribution in `deploy/tx_workload.py`, `cluster_inspect.py`,
-and `workload_profile.yaml`; added 4-thread independent Poisson mining competition
-(`--compete`) and `getchaintips` stale/unaccepted fork capture in
-`deploy/run_telemetry.py`, `aggregate.py` (`fork_blocks` table), and
-`analyze_baseline.py` (`forks` summary); and wired `--compete` + fork metrics
-into the `TestRunner` / `Analytics` dashboard views.
+**Completed task:** Upgraded `deploy/tx_workload.py` `TxGenerator` from serial
+`btq-cli` subprocess forks to 4 parallel persistent HTTP JSON-RPC keep-alive
+workers (`http.client` loopback per VM) with same-node unconfirmed change
+recycling (`ancestor_depth < 12`), achieving zero-error `40 tx/s` transaction
+congestion alongside 4-node competing mining and variable `sat/vB` fee tiers.
 
-**Evidence:** Verified live run `E1_compete_smoke` (`--compete --blocks 25
---mean-interval 0.25 --tx-rate 6 --tx-type mixed`): passed pre/post `chronyc`
-(`<= 0.210 ms`) and `mesh_check.py`; `TxGenerator` sent `69` txs (`0` errors;
-`fee_tiers`: `standard=35`, `economy=19`, `urgent=15`; `sat/vB`: `min=1.56`,
-`p50=14.15`, `max=71.73`); `25` competing blocks mined across all 4 nodes (`node1=8`,
-`node2=6`, `node3=6`, `node4=5`) yielding `22` accepted mainchain blocks and
-`3` unaccepted `valid-fork` blocks (`12.00%` stale rate, `node4: unaccepted=3`)
-with `88` `block_events`, `522` `tx_events` (`0` gaps).
+**Evidence:** Verified `E1_congestion_clean` (`--compete --blocks 8
+--mean-interval 3.0 --tx-rate 40 --tx-type mixed`): passed pre/post `chronyc`
+(`<= 0.208 ms`) and `mesh_check.py`; `TxGenerator` broadcast `553` txs (`123`
+chained, **`0` errors**; `fee_sat_vb`: `min=1.50`, `p50=11.36`, `max=74.98`);
+block payload scaled to **`Avg Tx: 77.62`**, **`Avg Size: 20,425.9 B`**,
+**`Avg Weight: 180,571.5 WU` (`Max: 597,835 WU`)** across `32` block and
+`4,293` tx ZMQ records (`0` gaps; WAN block $p_{50} = 39.550\text{ ms}$,
+$p_{95} = 337.798\text{ ms}$; `hashtx` $p_{50} = 57.312\text{ ms}$).
 
-**Scope of this result:** Verified competitive 4-node Poisson block generation,
-genuine stale/unaccepted fork capture, per-node miner reward payouts, and
-variable `sat/vB` mempool fee spreads on the live `v0.6.0` cluster.
+**Scope of this result:** High-density classical congestion regime validated at
+`0` errors and `~180k–598k WU` blocks on `v0.6.0`. Matched Condition E1 vs.
+Condition E2 (`p2mr`) benchmarks are ready whenever P2MR testing begins.
 
-**Next task:** Audit higher-throughput tx saturation (target `100+ tx/blk`) and
-then run matched multi-seed Condition `E1` (`mixed`) vs. Condition `E2` (`p2mr`)
-competing-miner suites on `v0.6.0`.
+**Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) and
+run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites
+on `v0.6.0`.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -71,6 +67,7 @@ operator.
 | Role-based wallet calibration (`E1_cal_smoke`) | Extended `sample_mainnet.py` (`blocks 977993–978002`, 616 txs / 1,105 outputs), documented sources in `WORKLOAD_SOURCES.md`, refactored `tx_workload.py` into unequal role wallets with heavy-tailed UTXOs, and ran `E1_cal_smoke`. | `520` role UTXOs funded; `60` txs (`0` errors: `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), `15` blocks (`Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 19.172\text{ ms}$. |
 | Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, `Landing`/`TutorialDeck`, and node-switched RPC pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors), `vite build`, `/api/testbed/wallet-map` (`1,518` addrs), `/images/*` HTTP `200`, and `mesh_check.py` `PASS`. |
 | Competing 4-node Poisson miners & fee market (`E1_compete_smoke`) | Added `fee_rate_tiers` (`1.5–75 sat/vB`), per-node `miner` wallets on `node1`–`node4`, `--compete` concurrent miner workers in `run_telemetry.py`, and `fork_blocks` ingestion/reporting in `aggregate.py` + `analyze_baseline.py` + dashboard UI. | `E1_compete_smoke`: `69` txs (`0` errors, `1.56–71.73 sat/vB`); `25` competing blocks -> `22` accepted, `3` unaccepted `valid-fork` (`12.00%` stale rate); `0` ZMQ gaps; `mesh_check.py` `PASS`. |
+| High-throughput tx congestion (`E1_congestion_clean`) | Upgraded `tx_workload.py` to 4 parallel persistent HTTP JSON-RPC emitters + same-node unconfirmed change recycling (`ancestor_depth < 12`). | `E1_congestion_clean` (`40 tx/s`): `553` txs (`123` chained, `0` errors), `Avg Tx: 77.62`, `Avg Weight: 180,571.5 WU` (`Max: 597,835 WU`), WAN $p_{50} = 39.55\text{ ms}$, `0` gaps. |
 
 ## Update after the next task
 

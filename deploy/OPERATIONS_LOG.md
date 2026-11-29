@@ -327,6 +327,16 @@ private configuration out of Git.
 - **Verification:**
   - `deploy/run_telemetry.py E1_compete_smoke --compete --blocks 25 --seed 42 --mean-interval 0.25 --tx-rate 6 --tx-type mixed --clock-gate-ms 2.5`: passed pre/post `chronyc` and `mesh_check`; emitted `69` txs (`0` errors; `fee_sat_vb` `min=1.56`, `p50=14.15`, `max=71.73`); mined `25` competing blocks (`node1=8`, `node2=6`, `node3=6`, `node4=5`) producing `22` accepted blocks and `3` unaccepted `valid-fork` blocks (`12.00%` stale rate); ingested `88` `block_events`, `522` `tx_events` (`0` gaps).
 
+---
+
+### Checkpoint: Parallel HTTP JSON-RPC Congestion Throughput (`E1_congestion_clean`)
+- **Problem / Goal:** Serial SSH dispatch + 3 `btq-cli` subprocess forks per tx capped `tx_workload.py` well below high block-congestion rates, and cross-node unconfirmed recycling in `E1_congestion_smoke` caused `116` missing-input errors when txs were spent remotely before WAN relay finished.
+- **Changes Made:**
+  1. Switched `REMOTE_WORKER_SCRIPT` in `deploy/tx_workload.py` to persistent `http.client` loopback JSON-RPC keep-alive calls reading local `btq.conf` credentials on each VM.
+  2. Split `TxGenerator` into 4 concurrent role-weighted host threads (`_run_host`) and restricted instant unconfirmed output recycling to same-node outputs (`owner[0] == host`, `ancestor_depth < 12`).
+- **Verification:**
+  - `deploy/run_telemetry.py E1_congestion_clean --compete --blocks 8 --seed 88 --mean-interval 3.0 --tx-rate 40 --tx-type mixed --clock-gate-ms 2.5`: `553` txs sent (`123` chained, `0` errors; `fee_sat_vb` `min=1.50`, `p50=11.36`, `max=74.98`), `8` blocks (`Avg Tx: 77.62`, `Avg Size: 20,425.9 B`, `Avg Weight: 180,571.5 WU`, `Max Weight: 597,835 WU`), `32` `block_events` & `4,293` `tx_events` (`0` gaps; WAN $p_{50} = 39.550\text{ ms}$, `hashtx` $p_{50} = 57.312\text{ ms}$); `mesh_check.py` `PASS`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

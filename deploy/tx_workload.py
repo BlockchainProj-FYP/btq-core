@@ -49,8 +49,48 @@ ROLE_DEFAULT_COUNTS = {
 }
 
 REMOTE_WORKER_SCRIPT = r"""
-import json, subprocess, sys
-CLI = "/home/ubuntu/btq-core/src/btq-cli"
+import base64, http.client, json, os, sys, urllib.parse
+
+def load_rpc_conf():
+    kv = {}
+    with open(os.path.expanduser("~/.btq/btq.conf")) as f:
+        for line in f:
+            s = line.strip()
+            if s and not s.startswith(("#", ";", "[")) and "=" in s:
+                k, v = s.split("=", 1)
+                kv[k.strip()] = v.strip()
+    port = int(kv.get("rpcport", 18443))
+    auth = base64.b64encode(f"{kv['rpcuser']}:{kv['rpcpassword']}".encode()).decode()
+    return port, auth
+
+RPC_PORT, RPC_AUTH = load_rpc_conf()
+CONN = [None]
+
+def rpc(wallet, method, params):
+    path = f"/wallet/{urllib.parse.quote(wallet)}" if wallet else "/"
+    body = json.dumps({"jsonrpc": "1.0", "id": "w", "method": method, "params": params})
+    headers = {"Content-Type": "application/json", "Authorization": f"Basic {RPC_AUTH}", "Connection": "keep-alive"}
+    for attempt in range(2):
+        try:
+            if CONN[0] is None:
+                CONN[0] = http.client.HTTPConnection("127.0.0.1", RPC_PORT, timeout=20)
+            CONN[0].request("POST", path, body=body, headers=headers)
+            resp = CONN[0].getresponse()
+            raw = resp.read().decode()
+            data = json.loads(raw)
+            if data.get("error"):
+                raise RuntimeError(data["error"].get("message") or str(data["error"]))
+            return data["result"]
+        except Exception:
+            if CONN[0] is not None:
+                try:
+                    CONN[0].close()
+                except Exception:
+                    pass
+                CONN[0] = None
+            if attempt == 1:
+                raise
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -58,25 +98,17 @@ for line in sys.stdin:
     req = json.loads(line)
     wallet = req["wallet"]
     try:
-        raw = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={wallet}", "createrawtransaction",
-             json.dumps(req["inputs"]), json.dumps(req["outputs"])],
-            stderr=subprocess.STDOUT, text=True
-        ).strip()
-        signed_json = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={wallet}", "signrawtransactionwithwallet", raw],
-            stderr=subprocess.STDOUT, text=True
-        )
-        signed = json.loads(signed_json)
+        raw = rpc(wallet, "createrawtransaction", [req["inputs"], req["outputs"]])
+        signed = rpc(wallet, "signrawtransactionwithwallet", [raw])
         if not signed.get("complete"):
             raise RuntimeError(f"incomplete signature: {signed.get('errors')}")
-        txid = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={wallet}", "sendrawtransaction", signed["hex"]],
-            stderr=subprocess.STDOUT, text=True
-        ).strip()
-        print("OK " + txid, flush=True)
-    except subprocess.CalledProcessError as e:
-        print("ERR " + (e.output or str(e)).strip().replace("\n", " "), flush=True)
+        txid = rpc(wallet, "sendrawtransaction", [signed["hex"]])
+        dec = rpc(None, "decoderawtransaction", [signed["hex"]])
+        outs = [
+            {"n": o["n"], "value": o["value"], "addr": (o.get("scriptPubKey") or {}).get("address")}
+            for o in dec.get("vout", [])
+        ]
+        print("OK " + txid + " " + json.dumps(outs), flush=True)
     except Exception as e:
         print("ERR " + str(e).replace("\n", " "), flush=True)
 """
@@ -503,14 +535,20 @@ class TxGenerator:
         self.nodes = nodes
         self.tx_rate = tx_rate
         self.addr_type = addr_type
+        self.seed = seed
         self.rng = random.Random(seed)
         self.profile = load_profile()
         self.stop_event = threading.Event()
-        self.thread = None
+        self.threads = []
         self.workers = {}
+        self.worker_locks = {}
+        self.pool_lock = threading.Lock()
+        self.stats_lock = threading.Lock()
         self.utxo_pools = {}
         self.dest_pools = {}
+        self.addr_owner = {}
         self.sent = 0
+        self.chained_used = 0
         self.errors = 0
         self.error_samples = []
         self.shape_counts = Counter()
@@ -536,7 +574,7 @@ class TxGenerator:
                 ]
                 self.rng.shuffle(eligible)
                 self.utxo_pools[(host, role)] = eligible
-                for _ in range(12):
+                for _ in range(16):
                     if role == "legacy_svc" and self.addr_type == "mixed":
                         kind = self.rng.choices(LEGACY_TYPES, weights=[0.58, 0.42], k=1)[0]
                     else:
@@ -547,8 +585,11 @@ class TxGenerator:
                 addr_lists = batch_new_addresses(host, node, reqs)
                 idx = 0
                 for role in dest_roles:
-                    self.dest_pools[(host, role)] = [addr_lists[idx + j][0] for j in range(12)]
-                    idx += 12
+                    addrs = [addr_lists[idx + j][0] for j in range(16)]
+                    self.dest_pools[(host, role)] = addrs
+                    for a in addrs:
+                        self.addr_owner[a] = (host, role)
+                    idx += 16
 
             cmd = [sys.executable, "-u", "-c", REMOTE_WORKER_SCRIPT]
             if host != "node1":
@@ -560,67 +601,84 @@ class TxGenerator:
             self.workers[host] = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
+            self.worker_locks[host] = threading.Lock()
 
         counts = {f"{h}/{r}": len(q) for (h, r), q in sorted(self.utxo_pools.items())}
-        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s): pools={counts}", flush=True)
+        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s, 4 parallel workers): pools={counts}", flush=True)
         if sum(counts.values()) == 0:
             raise RuntimeError(f"No confirmed {self.addr_type} UTXOs; run tx_workload.py setup")
 
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        rw = self.profile["wallet_role_weights"]
+        host_shares = {}
+        for h in self.nodes:
+            share = sum(rw[r] / len(ROLE_HOSTS[r]) for r, hosts in ROLE_HOSTS.items() if h in hosts)
+            host_shares[h] = share
+        total_share = sum(host_shares.values()) or 1.0
 
-    def _pick_shape_for_role(self, role, pool):
+        for idx, h in enumerate(self.nodes):
+            h_rate = self.tx_rate * (host_shares[h] / total_share)
+            if h_rate <= 0:
+                continue
+            t = threading.Thread(target=self._run_host, args=(h, h_rate, self.seed + 300 + idx * 41), daemon=True)
+            t.start()
+            self.threads.append(t)
+
+    def _pick_shape_for_role(self, role, pool, rng):
         sw = self.profile["tx_shape_weights"]
         if role == "exchange_hot":
             choices = ["batch_payout", "consolidation", "multi_in_out"]
             weights = [sw["batch_payout"], sw["consolidation"], sw["multi_in_out"]]
-            shape = self.rng.choices(choices, weights=weights, k=1)[0]
+            shape = rng.choices(choices, weights=weights, k=1)[0]
             if shape == "batch_payout":
-                n_out = self.rng.choices([3, 4, 5, 6, 7], weights=[0.25, 0.30, 0.20, 0.15, 0.10], k=1)[0]
+                n_out = rng.choices([3, 4, 5, 6, 7], weights=[0.25, 0.30, 0.20, 0.15, 0.10], k=1)[0]
                 return shape, 1, n_out
             if shape == "consolidation":
-                n_in = min(len(pool), self.rng.choices([3, 4, 5, 6, 8], weights=[0.35, 0.25, 0.15, 0.15, 0.10], k=1)[0])
+                n_in = min(len(pool), rng.choices([3, 4, 5, 6, 8], weights=[0.35, 0.25, 0.15, 0.15, 0.10], k=1)[0])
                 return shape, n_in, 1
             n_in = min(len(pool), 3)
             return shape, n_in, 3
 
         choices = ["1in_2out", "1in_1out", "2in_2out", "2in_1out"]
         weights = [sw["1in_2out"], sw["1in_1out"], sw["2in_2out"], sw["2in_1out"]]
-        shape = self.rng.choices(choices, weights=weights, k=1)[0]
+        shape = rng.choices(choices, weights=weights, k=1)[0]
         io_map = {"1in_2out": (1, 2), "1in_1out": (1, 1), "2in_2out": (2, 2), "2in_1out": (2, 1)}
         n_in, n_out = io_map[shape]
         return shape, min(len(pool), n_in), n_out
 
-    def _pop_inputs(self, pool, shape, n_in, n_out):
+    def _pop_inputs(self, pool, shape, n_in, now_mono):
+        ready_idxs = [i for i, u in enumerate(pool) if u.get("_ready_at", 0.0) <= now_mono]
+        if not ready_idxs:
+            return []
         if shape == "batch_payout":
-            # Prefer a larger UTXO so multi-output payouts stay well above dust.
-            best_idx = max(range(len(pool)), key=lambda i: float(pool[i]["amount"]))
+            best_idx = max(ready_idxs, key=lambda i: float(pool[i]["amount"]))
             return [pool.pop(best_idx)]
+        take = min(n_in, len(ready_idxs))
         if shape == "consolidation":
-            # Prefer smaller UTXOs when consolidating.
-            pool.sort(key=lambda u: float(u["amount"]), reverse=True)
-            return [pool.pop() for _ in range(n_in)]
-        return [pool.pop() for _ in range(n_in)]
+            ready_idxs.sort(key=lambda i: float(pool[i]["amount"]))
+            chosen = sorted(ready_idxs[:take], reverse=True)
+            return [pool.pop(i) for i in chosen]
+        chosen = sorted(ready_idxs[:take], reverse=True)
+        return [pool.pop(i) for i in chosen]
 
-    def _build_outputs(self, sender_host, sender_role, n_out, spendable):
+    def _build_outputs(self, sender_host, sender_role, n_out, spendable, rng):
         all_keys = list(self.dest_pools.keys())
         peer_keys = [k for k in all_keys if k[0] != sender_host] or all_keys
-        chosen = [self.rng.choice(self.dest_pools[self.rng.choice(peer_keys)])]
+        chosen = [rng.choice(self.dest_pools[rng.choice(peer_keys)])]
         if n_out >= 2 and sender_role != "exchange_hot":
-            for addr in self.rng.sample(self.dest_pools[(sender_host, sender_role)], len(self.dest_pools[(sender_host, sender_role)])):
+            for addr in rng.sample(self.dest_pools[(sender_host, sender_role)], len(self.dest_pools[(sender_host, sender_role)])):
                 if addr not in chosen:
                     chosen.append(addr)
                     break
         while len(chosen) < n_out:
-            k = self.rng.choice(peer_keys)
-            addr = self.rng.choice(self.dest_pools[k])
+            k = rng.choice(peer_keys)
+            addr = rng.choice(self.dest_pools[k])
             if addr not in chosen:
                 chosen.append(addr)
 
         if n_out == 1:
             return {chosen[0]: spendable}
 
-        weights = [self.rng.uniform(0.2, 0.8) for _ in range(n_out)]
+        weights = [rng.uniform(0.2, 0.8) for _ in range(n_out)]
         total_w = sum(weights)
         total_sats = int(round(spendable * 100_000_000))
         amounts_sats = [max(1000, int(total_sats * w / total_w)) for w in weights[:-1]]
@@ -631,25 +689,37 @@ class TxGenerator:
         amounts_sats.append(last_sats)
         return {addr: round(sats / 100_000_000, 8) for addr, sats in zip(chosen, amounts_sats)}
 
-    def _run(self):
+    def _run_host(self, host, host_rate, seed):
+        rng = random.Random(seed)
         rw = self.profile["wallet_role_weights"]
-        while not self.stop_event.is_set():
-            available_roles = [
-                role for role in rw
-                if any(len(self.utxo_pools.get((h, role), [])) > 0 for h in ROLE_HOSTS[role])
-            ]
-            if not available_roles:
-                break
-            role_weights = [rw[r] for r in available_roles]
-            role = self.rng.choices(available_roles, weights=role_weights, k=1)[0]
-            hosts = [h for h in ROLE_HOSTS[role] if len(self.utxo_pools.get((h, role), [])) > 0]
-            host = self.rng.choice(hosts)
-            pool = self.utxo_pools[(host, role)]
+        host_roles = [r for r, hosts in ROLE_HOSTS.items() if host in hosts]
+        min_amt = 0.003 if self.addr_type == "p2mr" else 0.002
 
-            shape, n_in, n_out = self._pick_shape_for_role(role, pool)
-            inputs = self._pop_inputs(pool, shape, n_in, n_out)
+        while not self.stop_event.is_set():
+            now_mono = time.monotonic()
+            role = None
+            inputs = []
+            shape = "1in_2out"
+            n_out = 2
+            with self.pool_lock:
+                avail = [
+                    r for r in host_roles
+                    if any(u.get("_ready_at", 0.0) <= now_mono for u in self.utxo_pools.get((host, r), []))
+                ]
+                if avail:
+                    r_weights = [rw[r] / len(ROLE_HOSTS[r]) for r in avail]
+                    role = rng.choices(avail, weights=r_weights, k=1)[0]
+                    pool = self.utxo_pools[(host, role)]
+                    shape, n_in, n_out = self._pick_shape_for_role(role, pool, rng)
+                    inputs = self._pop_inputs(pool, shape, n_in, now_mono)
+
+            if not inputs:
+                if self.stop_event.wait(0.05):
+                    break
+                continue
+
             total_in = sum(float(u["amount"]) for u in inputs)
-            fee_tier, sat_vb = pick_fee_rate(self.rng, self.profile)
+            fee_tier, sat_vb = pick_fee_rate(rng, self.profile)
             fee = fee_for_tx(self.addr_type, len(inputs), n_out, fee_rate_sat_vb=sat_vb)
             max_fee = round(total_in * 0.25, 8)
             if fee > max_fee:
@@ -667,36 +737,61 @@ class TxGenerator:
             req = {
                 "wallet": role,
                 "inputs": [{"txid": u["txid"], "vout": u["vout"]} for u in inputs],
-                "outputs": self._build_outputs(host, role, n_out, spendable),
+                "outputs": self._build_outputs(host, role, n_out, spendable, rng),
             }
             proc = self.workers[host]
             try:
-                proc.stdin.write(json.dumps(req) + "\n")
-                proc.stdin.flush()
-                reply = proc.stdout.readline().strip()
+                with self.worker_locks[host]:
+                    proc.stdin.write(json.dumps(req) + "\n")
+                    proc.stdin.flush()
+                    reply = proc.stdout.readline().strip()
                 if reply.startswith("OK "):
-                    self.sent += 1
-                    self.shape_counts[shape] += 1
-                    self.role_counts[role] += 1
-                    self.fee_tier_counts[fee_tier] += 1
-                    self.fee_rates.append(sat_vb)
+                    parts = reply.split(" ", 2)
+                    txid = parts[1]
+                    outs = json.loads(parts[2]) if len(parts) > 2 else []
+                    next_depth = max((u.get("_depth", 0) for u in inputs), default=0) + 1
+                    used_chain = any(u.get("_depth", 0) > 0 for u in inputs)
+                    if next_depth < 12 and outs:
+                        with self.pool_lock:
+                            for o in outs:
+                                val = float(o.get("value") or 0)
+                                owner = self.addr_owner.get(o.get("addr"))
+                                if owner and owner[0] == host and val >= min_amt:
+                                    dh, dr = owner
+                                    self.utxo_pools.setdefault((dh, dr), []).append({
+                                        "txid": txid,
+                                        "vout": o["n"],
+                                        "amount": val,
+                                        "_depth": next_depth,
+                                        "_ready_at": 0.0,
+                                    })
+                    with self.stats_lock:
+                        self.sent += 1
+                        if used_chain:
+                            self.chained_used += 1
+                        self.shape_counts[shape] += 1
+                        self.role_counts[role] += 1
+                        self.fee_tier_counts[fee_tier] += 1
+                        self.fee_rates.append(sat_vb)
                 else:
+                    with self.stats_lock:
+                        self.errors += 1
+                        if len(self.error_samples) < 5:
+                            self.error_samples.append(f"{host}/{role}: {reply}")
+            except OSError as exc:
+                with self.stats_lock:
                     self.errors += 1
                     if len(self.error_samples) < 5:
-                        self.error_samples.append(f"{host}/{role}: {reply}")
-            except OSError as exc:
-                self.errors += 1
-                if len(self.error_samples) < 5:
-                    self.error_samples.append(f"{host}/{role}: {exc}")
+                        self.error_samples.append(f"{host}/{role}: {exc}")
 
-            wait_s = self.rng.expovariate(self.tx_rate)
+            wait_s = rng.expovariate(host_rate)
             if self.stop_event.wait(wait_s):
                 break
 
     def stop(self):
         self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=10)
+        for t in self.threads:
+            t.join(timeout=10)
         for proc in self.workers.values():
             try:
                 if proc.stdin:
@@ -708,6 +803,7 @@ class TxGenerator:
         rates_sorted = sorted(self.fee_rates)
         return {
             "sent": self.sent,
+            "chained_spent": self.chained_used,
             "errors": self.errors,
             "roles": dict(self.role_counts),
             "shapes": dict(self.shape_counts),
