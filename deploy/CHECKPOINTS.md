@@ -6,27 +6,19 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Integrated the BTQ testbed suite (`mesh_check.py`, `chronyc`,
-peer matrix/dialer, cross-node block verification, multi-node mempool parity,
-role-wallet UTXO inspector & fan-out, transaction creation studio, mining
-control, SSE-streamed `run_telemetry.py` test runner, and `metrics.sqlite`
-experiment analytics/pair comparison) into `BlockchainProj-FYP/Frontend`
-(`btq-dashboard`), backed by new JSON CLI helpers in `btq-core`
-(`deploy/cluster_inspect.py`, `--json`/`--list-runs` on `analyze_baseline.py`,
-`status --json` and `send-custom` on `tx_workload.py`), and hosted the live
-dashboard service on VM 145 (`node1`, `127.0.0.1:4000`) via
-`btq-dashboard.service`.
+**Completed task:** Redesigned `BlockchainProj-FYP/Frontend` into a visual,
+low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, and
+enriched `deploy/analyze_baseline.py` so `--list-runs --json` includes
+`lan`/`wan`/`network`/`tx` latency summaries + experiment series (`E0`/`E1`/`E2`)
+and `build_report()` joins `block_stats` weights into per-block timelines; fixed
+validation option parity in `Mining.jsx` and `TestRunner.jsx`.
 
-**Evidence:** `oxlint` passed (`0` errors) and `vite build` produced `dist/` on
-VM 145; `btq-dashboard.service` is `active (running)` using `/usr/bin/node` and
-mode-`0600` loopback credentials; HTTP `200` checks passed across `/`,
-`/api/cluster/{status,peers,block-check,mempool}`,
-`/api/testbed/{wallets,profile,tx/create}`, `/api/experiments/runs`,
-`/api/experiments/runs/E1_cal_smoke` (`lan_p50=0.897 ms`, `wan_p50=19.172 ms`),
-`/api/experiments/pair?fwd=E0_v2_s7_fwd&rev=E0_v2_s7_rev`
-(`true_one_way_p50_ms=16.574 ms`), and cross-node `/api/rpc` (`node2` height
-`757`); `deploy/mesh_check.py` returned `PASS` across `node1`–`node4` at height
-`757`.
+**Evidence:** `oxlint` passed (`0` errors across `24` files) and `vite build`
+completed in `199ms` (`dist/assets/index-DD3X2PZl.js`); `btq-dashboard.service`
+is `active` on VM 145 (`127.0.0.1:4000`); `/api/experiments/runs` returned `22`
+enriched runs (`E1_dash_1`: `wan_p50=25.666 ms`, `tx_p50=46.795 ms`),
+`/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks
+(`blk0_wt=3508 WU`, `tx_p50=18.301 ms`), and `deploy/mesh_check.py` passed.
 
 **Scope of this result:** Full control-plane integration and live service
 hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
@@ -75,6 +67,7 @@ operator.
 | Mainnet-sampled mixed E1 profile | Added `deploy/sample_mainnet.py` + `deploy/workload_profile.yaml` (`mempool.space` blocks `977982–977996`, 1,271 txs), added `mixed` multi-shape tx generation, and ran `E1_mixed_smoke`. | 64 multi-shape txs (`0` errors) across `bech32`/`bech32m`/`p2sh-segwit`/`legacy`; 15 blocks (`Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 45.944\text{ ms}$. |
 | Role-based wallet calibration (`E1_cal_smoke`) | Extended `sample_mainnet.py` (`blocks 977993–978002`, 616 txs / 1,105 outputs), documented sources in `WORKLOAD_SOURCES.md`, refactored `tx_workload.py` into unequal role wallets with heavy-tailed UTXOs, and ran `E1_cal_smoke`. | `520` role UTXOs funded; `60` txs (`0` errors: `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), `15` blocks (`Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 19.172\text{ ms}$. |
 | Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, and node-switched single-node pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors) and `vite build` passed; systemd unit `active (running)`; all cluster, wallet, dry-run tx, experiment report/pair, and `node2` SSH RPC endpoints returned HTTP `200`; `mesh_check.py` `PASS` at height `757`. |
+| Visual UI overhaul & Past Telemetry Explorer | Refactored `Frontend` into a 5-hub shell with collapsible Activity Drawer; added custom SVG visualizations (`NetworkTopologySvg`, `CrossRunBarSvg`, `LatencyRangeSvg`, `BlockTimelineSvg`, `SkewVectorSvg`, `StackedBar`) and `HowItWorks`; enriched `analyze_baseline.py` run summaries and block weights; aligned `Mining`/`TestRunner` options with `server.js`. | `oxlint` (`0` errors), `vite build` (`199ms`), `btq-dashboard.service` `active`, `/api/experiments/runs` (`22` runs with `wan`/`lan`/`tx` summaries), `/api/experiments/runs/E1_cal_smoke` (`15` weighted blocks), and `mesh_check.py` `PASS`. |
 
 ## Update after the next task
 

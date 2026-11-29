@@ -182,63 +182,41 @@ def fetch_block_stats_summary(cur, run_id):
     }
 
 
-def list_runs(as_json=False):
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    run_meta = {}
-    if table_exists(cur, "runs"):
-        for r in cur.execute(
-            "SELECT run_id, origin_node, seed, mean_interval_s, git_revision FROM runs"
-        ).fetchall():
-            run_meta[r[0]] = {
-                "origin_node": r[1],
-                "seed": r[2],
-                "mean_interval_s": r[3],
-                "git_revision": r[4],
-            }
+def classify_series(run_id):
+    low = run_id.lower()
+    if "e2" in low or "p2mr" in low:
+        return "E2"
+    if "e1" in low:
+        return "E1"
+    if "e0" in low:
+        return "E0"
+    return "other"
+
+
+def fetch_block_stats_map(cur, run_id):
+    if not table_exists(cur, "block_stats"):
+        return {}
     rows = cur.execute(
         """
-        SELECT run_id, COUNT(DISTINCT block_id), COUNT(*), COALESCE(SUM(gap), 0)
-        FROM block_events
-        GROUP BY run_id
-        ORDER BY run_id
-        """
+        SELECT block_id, height, tx_count, size, strippedsize, weight
+        FROM block_stats
+        WHERE run_id = ?
+        """,
+        (run_id,),
     ).fetchall()
-    out = []
-    for run_id, blocks, events, gaps in rows:
-        meta = run_meta.get(run_id, {})
-        tx_cnt = 0
-        if table_exists(cur, "tx_events"):
-            tx_cnt = cur.execute(
-                "SELECT COUNT(DISTINCT tx_id) FROM tx_events WHERE run_id = ?", (run_id,)
-            ).fetchone()[0]
-        stats = fetch_block_stats_summary(cur, run_id)
-        out.append({
-            "run_id": run_id,
-            "blocks": blocks,
-            "block_events": events,
-            "block_gaps": gaps,
-            "unique_txs": tx_cnt,
-            "origin_node": meta.get("origin_node"),
-            "seed": meta.get("seed"),
-            "mean_interval_s": meta.get("mean_interval_s"),
-            "git_revision": meta.get("git_revision"),
-            "block_stats": stats,
-        })
-    conn.close()
-    if as_json:
-        print(json.dumps({"runs": out}))
-        return
-    for r in out:
-        print(
-            f"{r['run_id']:20s} | blocks={r['blocks']:3d} events={r['block_events']:4d} "
-            f"txs={r['unique_txs']:3d} origin={str(r['origin_node'] or 'legacy'):8s} gaps={r['block_gaps']}"
-        )
+    return {
+        b_id: {
+            "height": height,
+            "tx_count": tx_count,
+            "size": size,
+            "strippedsize": strippedsize,
+            "weight": weight,
+        }
+        for b_id, height, tx_count, size, strippedsize, weight in rows
+    }
 
 
-def build_report(run_id="E0_baseline", origin_override=None):
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
+def collect_delta_breakdown(cur, run_id, origin_override=None):
     stored_origin = get_run_origin(cur, run_id, override=origin_override)
     if not origin_override and (stored_origin == "all" or (stored_origin is None and has_block_origins(cur, run_id))):
         anchor_mode = "per-block"
@@ -246,23 +224,6 @@ def build_report(run_id="E0_baseline", origin_override=None):
         anchor_mode = stored_origin
 
     rows = fetch_deltas(cur, run_id, origin=anchor_mode)
-    tx_summary = fetch_tx_summary(cur, run_id)
-    stats_summary = fetch_block_stats_summary(cur, run_id)
-    gaps = cur.execute(
-        "SELECT COALESCE(SUM(gap), 0) FROM block_events WHERE run_id = ?", (run_id,)
-    ).fetchone()[0]
-    run_meta = None
-    if table_exists(cur, "runs"):
-        r = cur.execute(
-            "SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        if r:
-            run_meta = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3]}
-    conn.close()
-
-    if not rows:
-        return None
-
     by_node = {}
     lan_deltas = []
     wan_deltas = []
@@ -287,26 +248,138 @@ def build_report(run_id="E0_baseline", origin_override=None):
         elif delta > 0.05:
             non_origin_deltas.append(delta)
 
-    per_node = {node: summarize(vals) for node, vals in sorted(by_node.items())}
+    return {
+        "anchor": anchor_mode or "MIN(t_ns)",
+        "rows": rows,
+        "by_node": by_node,
+        "lan_deltas": lan_deltas,
+        "wan_deltas": wan_deltas,
+        "non_origin_deltas": non_origin_deltas,
+        "miner_counts": miner_counts,
+        "per_block": per_block,
+    }
+
+
+def list_runs(as_json=False):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    run_meta = {}
+    if table_exists(cur, "runs"):
+        for r in cur.execute(
+            "SELECT run_id, origin_node, seed, mean_interval_s, git_revision FROM runs"
+        ).fetchall():
+            run_meta[r[0]] = {
+                "origin_node": r[1],
+                "seed": r[2],
+                "mean_interval_s": r[3],
+                "git_revision": r[4],
+            }
+    rows = cur.execute(
+        """
+        SELECT run_id, COUNT(DISTINCT block_id), COUNT(*), COALESCE(SUM(gap), 0), MIN(t_ns)
+        FROM block_events
+        GROUP BY run_id
+        ORDER BY MIN(t_ns) DESC
+        """
+    ).fetchall()
+    out = []
+    for run_id, blocks, events, gaps, first_t_ns in rows:
+        meta = run_meta.get(run_id, {})
+        tx_summary = fetch_tx_summary(cur, run_id)
+        stats = fetch_block_stats_summary(cur, run_id)
+        breakdown = collect_delta_breakdown(cur, run_id)
+        out.append({
+            "run_id": run_id,
+            "series": classify_series(run_id),
+            "first_t_ns": first_t_ns,
+            "blocks": blocks,
+            "block_events": events,
+            "block_gaps": gaps,
+            "unique_txs": tx_summary["unique_txs"] if tx_summary else 0,
+            "origin_node": meta.get("origin_node"),
+            "seed": meta.get("seed"),
+            "mean_interval_s": meta.get("mean_interval_s"),
+            "git_revision": meta.get("git_revision"),
+            "block_stats": stats,
+            "lan": summarize(breakdown["lan_deltas"]),
+            "wan": summarize(breakdown["wan_deltas"]),
+            "network": summarize(breakdown["non_origin_deltas"]),
+            "tx": tx_summary["summary"] if tx_summary else None,
+        })
+    conn.close()
+    if as_json:
+        print(json.dumps({"runs": out}))
+        return
+    for r in out:
+        print(
+            f"{r['run_id']:20s} | blocks={r['blocks']:3d} events={r['block_events']:4d} "
+            f"txs={r['unique_txs']:3d} origin={str(r['origin_node'] or 'legacy'):8s} gaps={r['block_gaps']}"
+        )
+
+
+def build_report(run_id="E0_baseline", origin_override=None):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    breakdown = collect_delta_breakdown(cur, run_id, origin_override=origin_override)
+    rows = breakdown["rows"]
+    tx_summary = fetch_tx_summary(cur, run_id)
+    stats_summary = fetch_block_stats_summary(cur, run_id)
+    stats_map = fetch_block_stats_map(cur, run_id)
+    block_order = {
+        b_id: idx
+        for idx, (b_id,) in enumerate(
+            cur.execute(
+                "SELECT block_id FROM block_events WHERE run_id = ? GROUP BY block_id ORDER BY MIN(t_ns) ASC",
+                (run_id,),
+            ).fetchall()
+        )
+    }
+    gaps = cur.execute(
+        "SELECT COALESCE(SUM(gap), 0) FROM block_events WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
+    run_meta = None
+    if table_exists(cur, "runs"):
+        r = cur.execute(
+            "SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if r:
+            run_meta = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3]}
+    conn.close()
+
+    if not rows:
+        return None
+
+    per_block = breakdown["per_block"]
+    blocks_list = []
+    for block_id, blk in per_block.items():
+        bstats = stats_map.get(block_id)
+        entry = {**blk}
+        if bstats:
+            entry.update(bstats)
+        blocks_list.append(entry)
+    blocks_list.sort(key=lambda b: (b.get("height") is None, b.get("height") or 0, block_order.get(b["block_id"], 0)))
+
+    per_node = {node: summarize(vals) for node, vals in sorted(breakdown["by_node"].items())}
     return {
         "run_id": run_id,
-        "anchor": anchor_mode or "MIN(t_ns)",
+        "series": classify_series(run_id),
+        "anchor": breakdown["anchor"],
         "meta": run_meta,
         "total_block_events": len(rows),
         "block_gaps": gaps,
         "block_stats": stats_summary,
-        "mined_blocks_by_origin": dict(sorted(miner_counts.items())),
+        "mined_blocks_by_origin": dict(sorted(breakdown["miner_counts"].items())),
         "per_node": per_node,
-        "lan": summarize(lan_deltas),
-        "wan": summarize(wan_deltas),
-        "network_wide": summarize(non_origin_deltas),
+        "lan": summarize(breakdown["lan_deltas"]),
+        "wan": summarize(breakdown["wan_deltas"]),
+        "network_wide": summarize(breakdown["non_origin_deltas"]),
         "tx_propagation": {
             "unique_txs": tx_summary["unique_txs"],
             "total_events": tx_summary["total_events"],
             "gaps": tx_summary["gaps"],
             "summary": tx_summary["summary"],
         } if tx_summary else None,
-        "blocks": list(per_block.values()),
+        "blocks": blocks_list,
     }
 
 

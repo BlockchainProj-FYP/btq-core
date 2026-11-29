@@ -296,6 +296,20 @@ private configuration out of Git.
   - `sudo systemctl status btq-dashboard.service` showed `active (running)` on `127.0.0.1:4000`.
   - Verified HTTP `200` across `/`, `/api/cluster/status` (`pass=true`, 4 nodes), `/api/cluster/peers` (12 directed edges), `/api/cluster/block-check` (`consistent=true`), `/api/cluster/mempool`, `/api/testbed/wallets` (16 wallet entries), `/api/testbed/profile`, `/api/blocks?limit=3`, `/api/experiments/runs` (21 runs), `/api/experiments/runs/E1_cal_smoke` (`lan_p50=0.897 ms`, `wan_p50=19.172 ms`), `/api/experiments/pair?fwd=E0_v2_s7_fwd&rev=E0_v2_s7_rev` (`true_one_way_p50_ms=16.574 ms`), `POST /api/testbed/tx/create` (`dryRun=true`, `vsize=142`), `POST /api/rpc` targeting `node2` (`blocks=757`), and `deploy/mesh_check.py` (`PASS`).
 
+---
+
+### Checkpoint: Dashboard UI Overhaul, SVG Visuals & Telemetry Enrichment
+- **Problem / Goal:** The initial dashboard UI had 14 flat links, a permanently open 310px right command bar, verbose monospace tables without charts, and missing summary latency metrics on `/api/experiments/runs` (`tx_propagation.summary.p50_ms` mismatch and unjoined `block_stats` on per-block rows).
+- **Changes Made:**
+  1. Enriched `deploy/analyze_baseline.py` (`classify_series`, `fetch_block_stats_map`, `collect_delta_breakdown`) so `--list-runs --json` emits `series`, `lan`, `wan`, `network`, and `tx` stats per run ordered newest-first, and `build_report()` joins per-block `height`, `tx_count`, `size`, and `weight`.
+  2. Redesigned `btq-dashboard/frontend/src/index.css` and `App.jsx` into a 5-hub sidebar (`Cluster Live`, `Telemetry & Guide`, `Workbench`, `Run Experiment`, `Node & Chain`), sticky top health/tip bar, and slide-over Activity Log drawer.
+  3. Added zero-dependency interactive SVG charts in `src/components/Charts.jsx` (`NetworkTopologySvg`, `CrossRunBarSvg`, `LatencyRangeSvg`, `BlockTimelineSvg`, `SkewVectorSvg`, `StackedBar`), created `HowItWorks.jsx`, transformed `Analytics.jsx` into a Past Telemetry Explorer, and unified single-node RPC views behind `NodeRpcHeader.jsx`.
+  4. Fixed `Mining.jsx` (`all` instead of `random`) and `TestRunner.jsx` (`all`/`mixed`/`completed`) to match `server.js` validators.
+- **Verification:**
+  - `oxlint` passed (`0` errors on 24 files); `vite build` succeeded in `199ms`.
+  - `btq-dashboard.service` restarted and reported `active` on VM 145 (`127.0.0.1:4000`).
+  - `/api/experiments/runs` returned `22` runs (`E1_dash_1`: `wan_p50=25.666 ms`, `tx_p50=46.795 ms`); `/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks (`blk0_wt=3508 WU`, `tx_p50=18.301 ms`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
