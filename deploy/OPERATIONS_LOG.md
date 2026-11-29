@@ -309,10 +309,11 @@ private configuration out of Git.
   6. Parallelized `deploy/cluster_inspect.py` (`status`, `peers`, `block-check`, `mempool`) with `ThreadPoolExecutor` + batched node shell commands, added server-side TTL + in-flight deduplication (`cachedCall`) in `server.js`, and added client `cacheStore.js` across `App`, `Overview`, `MeshPeers`, `Mempool`, `Wallets`, and `Analytics` for instant page revisits.
   7. Added `?slim=1` header-only projection to `/api/blocks` (`2672 B` vs `243 KB` full blocks), awaited `refreshBlockCache()` in `POST /api/testbed/mine`, and fixed `Mining.jsx` reading numeric `chain.tip` instead of `chain.blocks[0]` metadata plus wired `cacheStore.js`.
   8. Added `deploy/cluster_inspect.py wallet-map` + `/api/testbed/wallet-map`, switched `refreshBlockCache()` to `getblock(..., 3)` (`vin[].prevout`) with `/api/blocks/height/:height` fallback, created `TxFlowTable.jsx` (`shortId`, sender/recipient `node/wallet` attribution, amounts, fees), and made blocks clickable directly in both `Blocks.jsx` (positioned immediately under the ribbon) and `Mining.jsx`.
+  9. Added `Landing.jsx` (`/`) + `TutorialDeck.jsx` with generated technical illustrations (`hero-mesh.jpg`, `p2mr-concept.jpg`), project idea & `E0`/`E1`/`E2` goal cards, and an 8-slide swipable page-in-page walkthrough with SVG callout circles/arrows and direct navigation buttons; routed `Overview` to `/cluster` and `/overview`.
 - **Verification:**
-  - `oxlint` passed (`0` errors on 26 files); `vite build` succeeded in `199ms`.
+  - `oxlint` passed (`0` errors on 28 files); `vite build` succeeded in `199ms`.
   - `btq-dashboard.service` is `active` on VM 145 (`127.0.0.1:4000`).
-  - `/api/testbed/wallet-map` returned `1,518` mapped addresses across `node1`–`node4`; `/api/blocks/height/757` returned `10` verbosity-3 txs with `prevout` sender addresses and values; `/api/blocks?limit=15&slim=1` (`0.007s`), `/api/cluster/peers` (`0.69s`), `block-check` (`0.69s`), `mempool` (`0.69s`), `/api/testbed/wallets` (`2.40s`), and `deploy/mesh_check.py` (`PASS`).
+  - `GET /`, `/images/hero-mesh.jpg` (`561717` B), and `/images/p2mr-concept.jpg` (`482316` B) returned HTTP `200`; `/api/testbed/wallet-map` (`1,518` addresses), `/api/blocks/height/757` (`10` verbosity-3 txs), `/api/cluster/peers` (`0.69s`), `block-check` (`0.69s`), `/api/testbed/wallets` (`2.40s`), and `deploy/mesh_check.py` (`PASS`).
 
 ## How to maintain this log
 

@@ -6,17 +6,18 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Added block transaction flow visibility directly on click in
-both `Blocks` and `Mining` (verbosity-3 `getblock` + `/api/blocks/height/:height`
-lookup), added `cluster_inspect.py wallet-map` (`/api/testbed/wallet-map`, `1,518`
-addresses mapped across `node1`–`node4` in `0.85s`), and created `TxFlowTable.jsx`
-with shortened txid/address formatting (`xxxx…yyyy`), sender/recipient `node/wallet`
-badges, amounts, and fees.
+**Completed task:** Created the `/` Landing & Interactive Tutorial hub in
+`BlockchainProj-FYP/Frontend` (`Landing.jsx` + `TutorialDeck.jsx`), featuring
+generated dark-mode hero/P2MR artwork (`hero-mesh.jpg`, `p2mr-concept.jpg`), an
+extensive overview of the testbed idea and `E0`/`E1`/`E2` experiment goals, and
+an 8-step swipable page-in-page browser walkthrough with SVG highlight circles,
+curved directional arrows, numbered callouts, and direct deep-link buttons; moved
+`Cluster Overview & Topology` to `/cluster` (aliased at `/overview`).
 
-**Evidence:** `oxlint` (`0` errors across `26` files) and `vite build`
+**Evidence:** `oxlint` (`0` errors across `28` files) and `vite build`
 (`199ms`); `btq-dashboard.service` `active` on VM 145 (`127.0.0.1:4000`);
-`/api/testbed/wallet-map` mapped `1,518` addresses, `/api/blocks/height/757`
-returned `10` verbosity-3 txs with `prevout` sender addresses/amounts, and
+`GET /`, `GET /images/hero-mesh.jpg` (`561,717` B), and
+`GET /images/p2mr-concept.jpg` (`482,316` B) returned HTTP `200`;
 `deploy/mesh_check.py` `PASS`.
 
 **Scope of this result:** Full control-plane integration and live service
