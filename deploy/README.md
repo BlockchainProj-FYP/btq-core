@@ -169,11 +169,12 @@ Statistical processor querying `metrics.sqlite` to compute:
 * Bi-directional skew-cancelled one-way delay via `--pair <forward_run> <reverse_run>`.
 
 ### 5. `tx_workload.py` & `sample_mainnet.py`
-Mainnet-derived workload sampler, UTXO fan-out, and multi-node Poisson transaction generator (`E1` `mixed` / `E2` `p2mr`):
-* `sample_mainnet.py` samples Bitcoin mainnet blocks via `mempool.space/api` and writes `deploy/workload_profile.yaml` (`address_weights`, `output_address_weights`, `tx_shape_weights`).
-* `tx_workload.py setup` creates/loads `txbench` wallets on `node1`–`node4` and fans out confirmed UTXOs via `sendmany` (either `mixed` across `bech32`, `bech32m`, `p2sh-segwit`, `legacy` or uniform `p2mr`).
-* `tx_workload.py status` reports confirmed `txbench` UTXO counts and balances across all active nodes.
-* `TxGenerator` broadcasts multi-shape (`1in_2out`, `1in_1out`, `2in_2out`, `consolidation`, `batch_payout`, etc.) transactions across all active nodes via persistent local/SSH RPC workers.
+Mainnet-derived workload sampler, role-based UTXO fan-out, and multi-node Poisson transaction generator (`E1` `mixed` / `E2` `p2mr`):
+* `sample_mainnet.py` samples Bitcoin mainnet blocks via `mempool.space/api` and writes `deploy/workload_profile.yaml` (`address_weights`, `output_address_weights`, `tx_shape_weights`, `wallet_role_weights`, `value_tier_weights`, `batch_and_consolidation`).
+* `tx_workload.py setup` creates/loads unequal role wallets (`retail_modern` on `node1`–`node4`, `exchange_hot` on `node1`/`node3`, `legacy_svc` on `node2`/`node4`) and fans out heavy-tailed confirmed UTXOs via `sendmany` to prevent unconfirmed mempool-chain limits.
+* `tx_workload.py status` reports confirmed role-wallet UTXO counts and balances across all active nodes.
+* `TxGenerator` broadcasts role-matched multi-shape (`1in_2out`, `1in_1out`, `batch_payout`, `consolidation`, `2in_2out`, etc.) transactions across all active nodes via persistent local/SSH RPC workers.
+* See `deploy/WORKLOAD_SOURCES.md` for all API, analytics, and academic citations behind `workload_profile.yaml`.
 
 ### 6. `run_telemetry.py`
 End-to-end 4-VM telemetry orchestrator:

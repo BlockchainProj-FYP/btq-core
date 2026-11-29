@@ -6,33 +6,33 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Added `deploy/sample_mainnet.py` to sample Bitcoin mainnet
-blocks via `mempool.space/api` and derive `deploy/workload_profile.yaml`
-(from blocks `977982–977996`, `1,271` non-coinbase transactions), upgraded
-`deploy/tx_workload.py` and `deploy/run_telemetry.py` to support `--tx-type mixed`
-(`bech32`, `bech32m`, `p2sh-segwit`, `legacy`) and empirical multi-input /
-multi-output transaction shapes, topped up 150+ mixed UTXOs per node, and
-verified `E1_mixed_smoke` on `v0.6.0`.
+**Completed task:** Extended `deploy/sample_mainnet.py` (blocks `977993–978002`,
+`616` non-coinbase txs, `1,105` spendable outputs) to extract output value
+quantiles/tiers, batch/consolidation sizes, and wallet-role shares; documented
+all API, analytics, and academic sources in `deploy/WORKLOAD_SOURCES.md`;
+refactored `deploy/tx_workload.py` to model unequal role-based wallets
+(`retail_modern` on `node1`–`node4`, `exchange_hot` on `node1`/`node3`,
+`legacy_svc` on `node2`/`node4`) with heavy-tailed UTXO denominations
+(`0.004–1.0 BTQ`); and verified `E1_cal_smoke` on `v0.6.0`.
 
-**Evidence:** `deploy/workload_profile.yaml` records input weights (`bech32`
-`86.51%`, `bech32m` `6.94%`, `p2sh-segwit` `4.05%`, `legacy` `2.50%`), output
-weights (`bech32` `79.44%`, `bech32m` `8.34%`, `legacy` `6.58%`, `p2sh-segwit`
-`5.64%`), and tx shapes (`1in_2out` `61.61%`, `1in_1out` `15.50%`,
-`batch_payout` `7.08%`, `2in_2out` `6.85%`, `consolidation` `6.14%`,
-`2in_1out` `1.89%`, `multi_in_out` `0.94%`). `E1_mixed_smoke` (`--origin all
---blocks 15 --tx-rate 4 --tx-type mixed`) passed pre/post `chronyc` (`< 2.5 ms`)
-and `mesh_check.py`, sending `64` multi-shape txs with `0` errors and ingesting
-`60` block events, `15` `block_stats` rows (`Avg Tx: 4.27`, `Avg Size: 1164.1 B`,
-`Avg Weight: 11328.1 WU`), and `409` `tx_events` with `0` ZMQ gaps (WAN block
-$p_{50} = 45.944\text{ ms}$, `hashtx` $p_{50} = 49.216\text{ ms}$).
+**Evidence:** `deploy/tx_workload.py setup --addr-type mixed` funded `520`
+confirmed role-wallet UTXOs (`retail_modern`: `80` / `1.09–1.46 BTQ` per VM;
+`exchange_hot`: `70` / `17.37–19.63 BTQ` on `node1`/`node3`; `legacy_svc`: `30`
+/ `1.62–1.66 BTQ` on `node2`/`node4`). `E1_cal_smoke` (`--origin all --blocks 15
+--tx-rate 4 --tx-type mixed`) passed pre/post `chronyc` (`<= 0.218 ms`) and
+`mesh_check.py`, sending `60` txs with `0` errors (`retail_modern=44`,
+`exchange_hot=11`, `legacy_svc=5`), ingesting `60` block events, `15`
+`block_stats` rows (`Avg Tx: 4.20`, `Avg Size: 1034.1 B`,
+`Avg Weight: 10082.1 WU`), and `418` `tx_events` with `0` ZMQ gaps (WAN block
+$p_{50} = 19.172\text{ ms}$, `hashtx` $p_{50} = 18.301\text{ ms}$).
 
-**Scope of this result:** Smoke verification of the mainnet-derived mixed
-classical workload (`E1_mixed_smoke`) on `v0.6.0`. Full multi-seed E1 and
-Dilithium5 P2MR (E2) runs are next.
+**Scope of this result:** Smoke verification of the calibrated, role-based
+classical workload (`E1_cal_smoke`) on `v0.6.0`. Multi-seed E1 and Dilithium5
+P2MR (E2) comparison runs are next.
 
 **Next task:** Run the multi-seed Condition E1 suite (`--tx-type mixed`) and
-Condition E2 suite (`--tx-type p2mr`) across `node1`–`node4` on `v0.6.0` for
-direct empirical comparison.
+Condition E2 suite (`--tx-type p2mr`) across the role-based wallets on `v0.6.0`
+for direct empirical comparison.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -69,6 +69,7 @@ operator.
 | Multi-miner E1 harness and smoke run | Added `deploy/tx_workload.py`, `--origin all` per-block anchoring, and `--tx-rate`/`--tx-type` orchestration; fanned out 400 `bech32` UTXOs and ran `E1_smoke`. | 67 txs sent (`0` errors); 15 blocks (`Avg Tx: 4.67`, `Avg Weight: 8718.3 WU`), 0 ZMQ gaps; WAN block $p_{50} = 46.466\text{ ms}$, `hashtx` $p_{50} = 48.267\text{ ms}$. |
 | Upgrade 4-VM mesh to `v0.6.0` (Dilithium5) | Rebased `deploy/README.md` onto `ff0e695e9` (`btq-ag` `release/v0.6.0-testnet`), rebuilt `btqd` and `btq-cli` on `node1`–`node4`, and restarted systemd services. | All 4 nodes report `BTQ Core version v0.6.0`, `source_tree=b6d4887fc3d7`, height `605`, `unique_peers=3`, and `mesh_check.py` `PASS`. |
 | Mainnet-sampled mixed E1 profile | Added `deploy/sample_mainnet.py` + `deploy/workload_profile.yaml` (`mempool.space` blocks `977982–977996`, 1,271 txs), added `mixed` multi-shape tx generation, and ran `E1_mixed_smoke`. | 64 multi-shape txs (`0` errors) across `bech32`/`bech32m`/`p2sh-segwit`/`legacy`; 15 blocks (`Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 45.944\text{ ms}$. |
+| Role-based wallet calibration (`E1_cal_smoke`) | Extended `sample_mainnet.py` (`blocks 977993–978002`, 616 txs / 1,105 outputs), documented sources in `WORKLOAD_SOURCES.md`, refactored `tx_workload.py` into unequal role wallets with heavy-tailed UTXOs, and ran `E1_cal_smoke`. | `520` role UTXOs funded; `60` txs (`0` errors: `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), `15` blocks (`Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 19.172\text{ ms}$. |
 
 ## Update after the next task
 

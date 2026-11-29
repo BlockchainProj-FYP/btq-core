@@ -1,47 +1,84 @@
 source:
   provider: mempool.space API
-  block_height_min: 977982
-  block_height_max: 977996
-  blocks_sampled: 15
-  pages_per_block: 4
-  transactions_sampled: 1271
+  block_height_min: 977993
+  block_height_max: 978002
+  blocks_sampled: 10
+  pages_per_block: 3
+  transactions_sampled: 616
+  spendable_outputs_sampled: 1105
 raw_counts:
   input_scripts:
-    v0_p2wpkh: 1559
-    v0_p2wsh: 97
-    v1_p2tr: 125
-    p2sh: 73
-    p2pkh: 45
+    v1_p2tr: 86
+    v0_p2wpkh: 741
+    v0_p2wsh: 63
+    p2pkh: 21
+    p2sh: 30
   output_scripts:
-    v0_p2wpkh: 1619
-    p2pkh: 134
-    v0_p2wsh: 62
-    v1_p2tr: 170
-    op_return: 530
-    p2sh: 115
+    v0_p2wpkh: 802
+    v1_p2tr: 133
+    v0_p2wsh: 51
+    p2sh: 61
+    p2pkh: 58
+    op_return: 171
   tx_shapes:
-    1in_1out: 197
-    batch_payout: 90
-    1in_2out: 783
-    2in_2out: 87
-    consolidation: 78
+    consolidation: 50
+    1in_2out: 317
+    1in_1out: 119
     multi_in_out: 12
-    2in_1out: 24
+    batch_payout: 61
+    2in_2out: 38
+    2in_1out: 19
+  value_tiers:
+    large_0.1_1.0: 102
+    medium_0.01_0.1: 170
+    micro_lt_0.001: 336
+    small_0.001_0.01: 379
+    whale_ge_1.0: 118
+  wallet_roles:
+    exchange_hot: 123
+    retail_modern: 467
+    legacy_svc: 26
 address_weights:
-  bech32: 0.8651
-  bech32m: 0.0694
-  p2sh-segwit: 0.0405
-  legacy: 0.025
+  bech32: 0.844
+  bech32m: 0.0979
+  p2sh-segwit: 0.0342
+  legacy: 0.0239
 output_address_weights:
-  bech32: 0.7944
-  bech32m: 0.0834
-  legacy: 0.0658
-  p2sh-segwit: 0.0564
+  bech32: 0.7609
+  bech32m: 0.1262
+  p2sh-segwit: 0.0579
+  legacy: 0.055
 tx_shape_weights:
-  1in_2out: 0.6161
-  1in_1out: 0.155
-  batch_payout: 0.0708
-  2in_2out: 0.0685
-  consolidation: 0.0614
-  2in_1out: 0.0189
-  multi_in_out: 0.0094
+  1in_2out: 0.5146
+  1in_1out: 0.1932
+  batch_payout: 0.099
+  consolidation: 0.0812
+  2in_2out: 0.0617
+  2in_1out: 0.0308
+  multi_in_out: 0.0195
+wallet_role_weights:
+  retail_modern: 0.7581
+  exchange_hot: 0.1997
+  legacy_svc: 0.0422
+value_tier_weights:
+  small_0.001_0.01: 0.343
+  micro_lt_0.001: 0.3041
+  medium_0.01_0.1: 0.1538
+  whale_ge_1.0: 0.1068
+  large_0.1_1.0: 0.0923
+output_value_btc_quantiles:
+  p10: 7.312e-05
+  p25: 0.00064466
+  p50: 0.00238508
+  p75: 0.04360877
+  p90: 1.1611375
+  p99: 105.12926229
+batch_and_consolidation:
+  batch_payout_n_out:
+    p50: 4
+    p90: 7
+    max: 32
+  consolidation_n_in:
+    p50: 3.5
+    p90: 8.2
+    max: 30

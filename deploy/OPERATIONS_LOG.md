@@ -269,6 +269,17 @@ private configuration out of Git.
   - `deploy/tx_workload.py setup --utxos-per-node 150 --amount 0.02 --addr-type mixed` topped up mixed UTXOs across `node1`–`node4` (`151–156` confirmed UTXOs per node).
   - `deploy/run_telemetry.py E1_mixed_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type mixed --clock-gate-ms 2.5` sent `64` multi-shape txs (`0` errors), ingested `60` block events, `15` `block_stats` rows (`Avg Tx: 4.27`, `Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), and `409` `tx_events` (`0` gaps; WAN block $p_{50} = 45.944\text{ ms}$, `hashtx` $p_{50} = 49.216\text{ ms}$).
 
+---
+
+### Checkpoint: Role-Based Wallets, Heavy-Tailed UTXOs & Source Documentation (`E1_cal_smoke`)
+- **Changes Made:**
+  1. Extended `deploy/sample_mainnet.py` (`blocks 977993–978002`, `616` txs, `1,105` spendable outputs) to compute output value quantiles/tiers, batch/consolidation sizes, and wallet-role shares in `deploy/workload_profile.yaml`.
+  2. Documented all API, analytics, and academic literature sources in `deploy/WORKLOAD_SOURCES.md`.
+  3. Refactored `deploy/tx_workload.py` to replace the single flat `txbench` wallet with unequal role wallets (`retail_modern` on `node1`–`node4`, `exchange_hot` on `node1`/`node3`, `legacy_svc` on `node2`/`node4`), heavy-tailed UTXO denominations (`0.004–1.0 BTQ`), batched address generation, and role-matched tx shapes (`batch_payout` up to 7 outputs, `consolidation` up to 8 inputs).
+- **Verification:**
+  - `deploy/tx_workload.py setup --addr-type mixed` created/funded `520` role UTXOs across 8 wallets (`1.09–1.46 BTQ` per `retail_modern`, `17.37–19.63 BTQ` per `exchange_hot`, `1.62–1.66 BTQ` per `legacy_svc`) after automatic maturation mining on `node1/miner`.
+  - `deploy/run_telemetry.py E1_cal_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type mixed --clock-gate-ms 2.5` sent `60` txs (`0` errors; `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), ingested `60` block events, `15` `block_stats` rows (`Avg Tx: 4.20`, `Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), and `418` `tx_events` (`0` gaps; LAN $p_{50} = 0.897\text{ ms}$, WAN $p_{50} = 19.172\text{ ms}$, `hashtx` $p_{50} = 18.301\text{ ms}$).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

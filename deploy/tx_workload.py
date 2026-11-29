@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UTXO fan-out setup and multi-node Poisson transaction generator."""
+"""Role-based UTXO fan-out and multi-node Poisson transaction generator."""
 
 import argparse
 from collections import Counter
@@ -17,45 +17,61 @@ import yaml
 INVENTORY = Path(__file__).with_name("addressing.yaml")
 PROFILE_PATH = Path(__file__).with_name("workload_profile.yaml")
 CLI_PATH = "/home/ubuntu/btq-core/src/btq-cli"
-WALLET_NAME = "txbench"
 
 CLASSICAL_TYPES = ("bech32", "bech32m", "p2sh-segwit", "legacy")
+MODERN_TYPES = ("bech32", "bech32m")
+LEGACY_TYPES = ("p2sh-segwit", "legacy")
 ALL_ADDR_TYPES = ("mixed", "bech32", "bech32m", "p2sh-segwit", "legacy", "p2mr")
 
-SHAPE_IO = {
-    "1in_2out": (1, 2),
-    "1in_1out": (1, 1),
-    "2in_2out": (2, 2),
-    "2in_1out": (2, 1),
-    "consolidation": (3, 1),
-    "batch_payout": (1, 3),
-    "multi_in_out": (3, 3),
+# Unequal role placement across the 4-VM mesh:
+# - retail_modern runs on every VM
+# - exchange_hot concentrates batching & consolidation on node1 and node3
+# - legacy_svc sits on node2 and node4
+ROLE_HOSTS = {
+    "retail_modern": ("node1", "node2", "node3", "node4"),
+    "exchange_hot": ("node1", "node3"),
+    "legacy_svc": ("node2", "node4"),
+}
+
+# Heavy-tailed UTXO denominations (BTQ) kept above Dilithium5 fee floors.
+TIER_AMOUNTS = {
+    "micro_lt_0.001": 0.004,
+    "small_0.001_0.01": 0.010,
+    "medium_0.01_0.1": 0.050,
+    "large_0.1_1.0": 0.250,
+    "whale_ge_1.0": 1.000,
+}
+
+ROLE_DEFAULT_COUNTS = {
+    "retail_modern": 80,
+    "exchange_hot": 70,
+    "legacy_svc": 30,
 }
 
 REMOTE_WORKER_SCRIPT = r"""
 import json, subprocess, sys
 CLI = "/home/ubuntu/btq-core/src/btq-cli"
-WALLET = "txbench"
 for line in sys.stdin:
     line = line.strip()
     if not line:
         continue
     req = json.loads(line)
+    wallet = req["wallet"]
     try:
         raw = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={WALLET}", "createrawtransaction",
+            [CLI, "-regtest", f"-rpcwallet={wallet}", "createrawtransaction",
              json.dumps(req["inputs"]), json.dumps(req["outputs"])],
             stderr=subprocess.STDOUT, text=True
         ).strip()
         signed_json = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={WALLET}", "signrawtransactionwithwallet", raw],
+            [CLI, "-regtest", f"-rpcwallet={wallet}", "signrawtransactionwithwallet", raw],
             stderr=subprocess.STDOUT, text=True
         )
         signed = json.loads(signed_json)
         if not signed.get("complete"):
             raise RuntimeError(f"incomplete signature: {signed.get('errors')}")
         txid = subprocess.check_output(
-            [CLI, "-regtest", f"-rpcwallet={WALLET}", "sendrawtransaction", signed["hex"]],
+            [CLI, "-regtest", f"-rpcwallet={wallet}", "sendrawtransaction", signed["hex"]],
             stderr=subprocess.STDOUT, text=True
         ).strip()
         print("OK " + txid, flush=True)
@@ -63,6 +79,27 @@ for line in sys.stdin:
         print("ERR " + (e.output or str(e)).strip().replace("\n", " "), flush=True)
     except Exception as e:
         print("ERR " + str(e).replace("\n", " "), flush=True)
+"""
+
+BATCH_ADDR_SCRIPT = r"""
+import json, subprocess, sys
+CLI = "/home/ubuntu/btq-core/src/btq-cli"
+reqs = json.loads(sys.stdin.read())
+out = []
+for wallet, kind, count in reqs:
+    addrs = []
+    for _ in range(count):
+        if kind == "p2mr":
+            res = json.loads(subprocess.check_output(
+                [CLI, "-regtest", f"-rpcwallet={wallet}", "getnewdilithiumaddress"], text=True
+            ))
+            addrs.append(res["address"])
+        else:
+            addrs.append(subprocess.check_output(
+                [CLI, "-regtest", f"-rpcwallet={wallet}", "getnewaddress", "", kind], text=True
+            ).strip())
+    out.append(addrs)
+print(json.dumps(out))
 """
 
 
@@ -77,11 +114,13 @@ def load_profile():
     return yaml.safe_load(PROFILE_PATH.read_text())
 
 
-def run_node(name, node, cmd, timeout=30):
+def run_node(name, node, cmd, stdin_data=None, timeout=60):
     argv = ["bash", "-lc", cmd] if name == "node1" else [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", node["ssh_host"], cmd
     ]
-    proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    proc = subprocess.run(
+        argv, input=stdin_data, capture_output=True, text=True, timeout=timeout, check=False
+    )
     if proc.returncode:
         raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")
     return proc.stdout.strip()
@@ -92,11 +131,10 @@ def cli_node(name, node, wallet, *args, timeout=30):
     if wallet:
         parts.append(f"-rpcwallet={wallet}")
     parts.extend(str(a) for a in args)
-    cmd = " ".join(shlex.quote(p) for p in parts)
-    return run_node(name, node, cmd, timeout=timeout)
+    return run_node(name, node, " ".join(shlex.quote(p) for p in parts), timeout=timeout)
 
 
-def ensure_wallet(name, node, wallet=WALLET_NAME):
+def ensure_wallet(name, node, wallet):
     loaded = json.loads(cli_node(name, node, None, "listwallets"))
     if wallet in loaded:
         return
@@ -106,11 +144,11 @@ def ensure_wallet(name, node, wallet=WALLET_NAME):
         cli_node(name, node, None, "createwallet", wallet)
 
 
-def new_address(name, node, addr_type):
-    if addr_type == "p2mr":
-        res = json.loads(cli_node(name, node, WALLET_NAME, "getnewdilithiumaddress"))
-        return res["address"]
-    return cli_node(name, node, WALLET_NAME, "getnewaddress", "", addr_type)
+def batch_new_addresses(name, node, requests):
+    """requests: list of (wallet, addr_kind, count) -> list of address lists."""
+    cmd = f"python3 -c {shlex.quote(BATCH_ADDR_SCRIPT)}"
+    raw = run_node(name, node, cmd, stdin_data=json.dumps(requests), timeout=120)
+    return json.loads(raw)
 
 
 def classify_utxo(utxo):
@@ -141,52 +179,104 @@ def fee_for_tx(addr_type, n_in, n_out):
 
 
 def allocate_counts(total, weights):
-    raw = {k: total * w for k, w in weights.items()}
+    w_sum = sum(weights.values())
+    norm = {k: v / w_sum for k, v in weights.items()} if w_sum > 0 else {}
+    raw = {k: total * w for k, w in norm.items()}
     counts = {k: int(v) for k, v in raw.items()}
     remainder = total - sum(counts.values())
-    for k in sorted(weights, key=lambda x: raw[x] - counts[x], reverse=True)[:remainder]:
+    for k in sorted(norm, key=lambda x: raw[x] - counts[x], reverse=True)[:remainder]:
         counts[k] += 1
     return counts
 
 
-def setup_pool(utxos_per_node, amount, addr_type):
+def role_script_weights(role, addr_type, profile):
+    if addr_type != "mixed":
+        return {addr_type: 1.0}
+    aw = profile["address_weights"]
+    if role == "legacy_svc":
+        return {k: aw[k] for k in LEGACY_TYPES}
+    return {k: aw[k] for k in MODERN_TYPES}
+
+
+def role_tier_weights(role, profile):
+    tw = profile["value_tier_weights"]
+    if role == "retail_modern":
+        return {
+            "micro_lt_0.001": tw["micro_lt_0.001"],
+            "small_0.001_0.01": tw["small_0.001_0.01"],
+            "medium_0.01_0.1": tw["medium_0.01_0.1"],
+        }
+    if role == "exchange_hot":
+        return {
+            "small_0.001_0.01": 0.25,
+            "medium_0.01_0.1": 0.30,
+            "large_0.1_1.0": 0.25,
+            "whale_ge_1.0": 0.20,
+        }
+    return {
+        "small_0.001_0.01": 0.45,
+        "medium_0.01_0.1": 0.35,
+        "large_0.1_1.0": 0.20,
+    }
+
+
+def setup_pool(addr_type="mixed", scale=1.0, seed=7):
     nodes = active_nodes()
-    for name, node in nodes.items():
-        ensure_wallet(name, node, WALLET_NAME)
+    profile = load_profile()
+    rng = random.Random(seed)
     ensure_wallet("node1", nodes["node1"], "miner")
 
-    profile = load_profile() if addr_type == "mixed" else None
-    per_node_targets = {}
-    total_new = 0
+    per_node_reqs = {n: [] for n in nodes}
+    per_node_amounts = {n: [] for n in nodes}
+    total_new_btq = 0.0
 
-    for name, node in nodes.items():
-        existing = json.loads(cli_node(name, node, WALLET_NAME, "listunspent", "1", "9999999"))
-        eligible = [u for u in existing if float(u["amount"]) >= amount * 0.5]
-        by_kind = Counter(classify_utxo(u) for u in eligible)
-        if addr_type == "mixed":
-            desired = allocate_counts(utxos_per_node, profile["address_weights"])
-        else:
-            desired = {addr_type: utxos_per_node}
-        needed = {k: max(0, target - by_kind[k]) for k, target in desired.items()}
-        per_node_targets[name] = needed
-        total_new += sum(needed.values())
-        print(f"{name}: existing={dict(by_kind)} creating={needed}")
+    for role, hosts in ROLE_HOSTS.items():
+        target_count = max(1, int(round(ROLE_DEFAULT_COUNTS[role] * scale)))
+        s_weights = role_script_weights(role, addr_type, profile)
+        t_weights = role_tier_weights(role, profile)
+        t_keys = list(t_weights.keys())
+        t_probs = list(t_weights.values())
 
-    total_needed_btq = round(total_new * amount, 8)
+        for host in hosts:
+            if host not in nodes:
+                continue
+            ensure_wallet(host, nodes[host], role)
+            existing = json.loads(cli_node(host, nodes[host], role, "listunspent", "1", "9999999"))
+            eligible = [u for u in existing if matches_addr_type(u, addr_type) and float(u["amount"]) >= 0.002]
+            by_kind = Counter(classify_utxo(u) for u in eligible)
+            desired = allocate_counts(target_count, s_weights)
+            needed = {k: max(0, tgt - by_kind[k]) for k, tgt in desired.items()}
+            print(f"{host}/{role}: existing={dict(by_kind)} creating={needed}")
+            for kind, cnt in needed.items():
+                if cnt <= 0:
+                    continue
+                per_node_reqs[host].append((role, kind, cnt))
+                amts = [TIER_AMOUNTS[rng.choices(t_keys, weights=t_probs, k=1)[0]] for _ in range(cnt)]
+                per_node_amounts[host].extend(amts)
+                total_new_btq += sum(amts)
+
+    total_new_btq = round(total_new_btq, 8)
     bal = float(cli_node("node1", nodes["node1"], "miner", "getbalance"))
-    print(f"node1 miner spendable balance: {bal:.8f} BTQ (need ~{total_needed_btq:.8f} BTQ)")
-    if total_new > 0 and bal < total_needed_btq + 0.5:
+    print(f"node1/miner spendable balance: {bal:.8f} BTQ (need ~{total_new_btq:.8f} BTQ)")
+    if total_new_btq > 0 and bal < total_new_btq + 1.0:
         miner_addr = cli_node("node1", nodes["node1"], "miner", "getnewaddress", "", "bech32")
-        while float(cli_node("node1", nodes["node1"], "miner", "getbalance")) < total_needed_btq + 0.5:
-            cli_node("node1", nodes["node1"], "miner", "generatetoaddress", "10", miner_addr)
-        new_bal = float(cli_node("node1", nodes["node1"], "miner", "getbalance"))
-        print(f"Mined maturation blocks; new spendable balance: {new_bal:.8f} BTQ")
+        # Mine in chunks until matured balance covers the fan-out (100-block maturity on regtest).
+        for _ in range(25):
+            cli_node("node1", nodes["node1"], "miner", "generatetoaddress", "15", miner_addr)
+            if float(cli_node("node1", nodes["node1"], "miner", "getbalance")) >= total_new_btq + 1.0:
+                break
+        bal = float(cli_node("node1", nodes["node1"], "miner", "getbalance"))
+        print(f"After maturation mining, node1/miner spendable balance: {bal:.8f} BTQ")
+        if bal < total_new_btq + 0.5:
+            raise RuntimeError(f"Insufficient spendable balance ({bal:.4f} < {total_new_btq:.4f})")
 
     all_targets = []
-    for name, node in nodes.items():
-        for kind, count in per_node_targets[name].items():
-            for _ in range(count):
-                all_targets.append((new_address(name, node, kind), amount))
+    for host, reqs in per_node_reqs.items():
+        if not reqs:
+            continue
+        addr_lists = batch_new_addresses(host, nodes[host], reqs)
+        flat_addrs = [addr for sublist in addr_lists for addr in sublist]
+        all_targets.extend(zip(flat_addrs, per_node_amounts[host]))
 
     chunk_size = 100
     for i in range(0, len(all_targets), chunk_size):
@@ -197,7 +287,7 @@ def setup_pool(utxos_per_node, amount, addr_type):
     if all_targets:
         miner_addr = cli_node("node1", nodes["node1"], "miner", "getnewaddress", "", "bech32")
         blk = json.loads(cli_node("node1", nodes["node1"], "miner", "generatetoaddress", "1", miner_addr))[0]
-        print(f"Confirmed fan-out in block {blk}")
+        print(f"Confirmed role fan-out in block {blk}")
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             if all(cli_node(n, nd, None, "getbestblockhash") == blk for n, nd in nodes.items()):
@@ -209,25 +299,27 @@ def setup_pool(utxos_per_node, amount, addr_type):
 
 def print_status():
     nodes = active_nodes()
-    for name, node in nodes.items():
-        ensure_wallet(name, node, WALLET_NAME)
-        utxos = json.loads(cli_node(name, node, WALLET_NAME, "listunspent", "1", "9999999"))
-        counts = Counter(classify_utxo(u) for u in utxos)
-        total_bal = sum(float(u["amount"]) for u in utxos)
-        summary = ", ".join(f"{k}={counts[k]}" for k in (*CLASSICAL_TYPES, "p2mr"))
-        print(f"{name}: total_utxos={len(utxos)} ({summary}) confirmed_balance={total_bal:.8f} BTQ")
+    for role, hosts in ROLE_HOSTS.items():
+        for host in hosts:
+            if host not in nodes:
+                continue
+            ensure_wallet(host, nodes[host], role)
+            utxos = json.loads(cli_node(host, nodes[host], role, "listunspent", "1", "9999999"))
+            counts = Counter(classify_utxo(u) for u in utxos)
+            total_bal = sum(float(u["amount"]) for u in utxos)
+            summary = ", ".join(f"{k}={counts[k]}" for k in (*CLASSICAL_TYPES, "p2mr") if counts[k])
+            print(f"{host}/{role}: utxos={len(utxos)} ({summary or 'empty'}) balance={total_bal:.8f} BTQ")
 
 
 class TxGenerator:
-    """Broadcasts realistic multi-shape transactions across all active nodes."""
+    """Broadcasts realistic role-driven, heavy-tailed transactions across all active nodes."""
 
-    def __init__(self, nodes, tx_rate, addr_type="mixed", seed=7, use_profile_shapes=True):
+    def __init__(self, nodes, tx_rate, addr_type="mixed", seed=7):
         self.nodes = nodes
         self.tx_rate = tx_rate
         self.addr_type = addr_type
         self.rng = random.Random(seed)
-        self.use_profile_shapes = use_profile_shapes
-        self.profile = load_profile() if (addr_type == "mixed" or use_profile_shapes) else None
+        self.profile = load_profile()
         self.stop_event = threading.Event()
         self.thread = None
         self.workers = {}
@@ -237,80 +329,110 @@ class TxGenerator:
         self.errors = 0
         self.error_samples = []
         self.shape_counts = Counter()
+        self.role_counts = Counter()
 
     def start(self):
         out_weights = self.profile["output_address_weights"] if self.addr_type == "mixed" else {self.addr_type: 1.0}
         out_types = list(out_weights.keys())
         out_probs = list(out_weights.values())
 
-        for name, node in self.nodes.items():
-            ensure_wallet(name, node, WALLET_NAME)
-            utxos = json.loads(cli_node(name, node, WALLET_NAME, "listunspent", "1", "9999999"))
-            min_amt = 0.002 if self.addr_type == "p2mr" else 0.0005
-            eligible = [
-                u for u in utxos
-                if matches_addr_type(u, self.addr_type) and float(u["amount"]) >= min_amt
-            ]
-            self.rng.shuffle(eligible)
-            self.utxo_pools[name] = eligible
+        for host, node in self.nodes.items():
+            reqs = []
+            dest_roles = [r for r, hosts in ROLE_HOSTS.items() if host in hosts]
+            for role in dest_roles:
+                ensure_wallet(host, node, role)
+                utxos = json.loads(cli_node(host, node, role, "listunspent", "1", "9999999"))
+                min_amt = 0.003 if self.addr_type == "p2mr" else 0.001
+                eligible = [
+                    u for u in utxos
+                    if matches_addr_type(u, self.addr_type) and float(u["amount"]) >= min_amt
+                ]
+                self.rng.shuffle(eligible)
+                self.utxo_pools[(host, role)] = eligible
+                for _ in range(12):
+                    if role == "legacy_svc" and self.addr_type == "mixed":
+                        kind = self.rng.choices(LEGACY_TYPES, weights=[0.58, 0.42], k=1)[0]
+                    else:
+                        kind = self.rng.choices(out_types, weights=out_probs, k=1)[0]
+                    reqs.append((role, kind, 1))
 
-            # Pre-generate a pool of distinct destination addresses per node.
-            self.dest_pools[name] = [
-                new_address(name, node, self.rng.choices(out_types, weights=out_probs, k=1)[0])
-                for _ in range(16)
-            ]
+            if reqs:
+                addr_lists = batch_new_addresses(host, node, reqs)
+                idx = 0
+                for role in dest_roles:
+                    self.dest_pools[(host, role)] = [addr_lists[idx + j][0] for j in range(12)]
+                    idx += 12
 
             cmd = [sys.executable, "-u", "-c", REMOTE_WORKER_SCRIPT]
-            if name != "node1":
+            if host != "node1":
                 cmd = [
                     "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                     node["ssh_host"],
                     f"python3 -u -c {shlex.quote(REMOTE_WORKER_SCRIPT)}",
                 ]
-            self.workers[name] = subprocess.Popen(
+            self.workers[host] = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
 
-        counts = {n: len(q) for n, q in self.utxo_pools.items()}
-        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s): UTXOs={counts}", flush=True)
+        counts = {f"{h}/{r}": len(q) for (h, r), q in sorted(self.utxo_pools.items())}
+        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s): pools={counts}", flush=True)
         if sum(counts.values()) == 0:
-            raise RuntimeError(f"No confirmed {self.addr_type} UTXOs in {WALLET_NAME}; run tx_workload.py setup")
+            raise RuntimeError(f"No confirmed {self.addr_type} UTXOs; run tx_workload.py setup")
 
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    def _pick_shape(self, avail_count):
-        if not self.use_profile_shapes:
-            return "1in_1out", 1, 1
-        shapes = list(self.profile["tx_shape_weights"].keys())
-        probs = list(self.profile["tx_shape_weights"].values())
-        shape = self.rng.choices(shapes, weights=probs, k=1)[0]
-        n_in, n_out = SHAPE_IO.get(shape, (1, 2))
-        n_in = min(n_in, avail_count)
-        return shape, n_in, n_out
+    def _pick_shape_for_role(self, role, pool):
+        sw = self.profile["tx_shape_weights"]
+        if role == "exchange_hot":
+            choices = ["batch_payout", "consolidation", "multi_in_out"]
+            weights = [sw["batch_payout"], sw["consolidation"], sw["multi_in_out"]]
+            shape = self.rng.choices(choices, weights=weights, k=1)[0]
+            if shape == "batch_payout":
+                n_out = self.rng.choices([3, 4, 5, 6, 7], weights=[0.25, 0.30, 0.20, 0.15, 0.10], k=1)[0]
+                return shape, 1, n_out
+            if shape == "consolidation":
+                n_in = min(len(pool), self.rng.choices([3, 4, 5, 6, 8], weights=[0.35, 0.25, 0.15, 0.15, 0.10], k=1)[0])
+                return shape, n_in, 1
+            n_in = min(len(pool), 3)
+            return shape, n_in, 3
 
-    def _build_outputs(self, sender, n_out, spendable):
-        node_names = list(self.nodes.keys())
-        peers = [n for n in node_names if n != sender] or [sender]
-        chosen_addrs = []
-        primary_peer = self.rng.choice(peers)
-        chosen_addrs.append(self.rng.choice(self.dest_pools[primary_peer]))
-        if n_out >= 2:
-            # 2nd output acts as change back to sender (matching 1in_2out / 2in_2out).
-            for addr in self.rng.sample(self.dest_pools[sender], len(self.dest_pools[sender])):
-                if addr not in chosen_addrs:
-                    chosen_addrs.append(addr)
+        choices = ["1in_2out", "1in_1out", "2in_2out", "2in_1out"]
+        weights = [sw["1in_2out"], sw["1in_1out"], sw["2in_2out"], sw["2in_1out"]]
+        shape = self.rng.choices(choices, weights=weights, k=1)[0]
+        io_map = {"1in_2out": (1, 2), "1in_1out": (1, 1), "2in_2out": (2, 2), "2in_1out": (2, 1)}
+        n_in, n_out = io_map[shape]
+        return shape, min(len(pool), n_in), n_out
+
+    def _pop_inputs(self, pool, shape, n_in, n_out):
+        if shape == "batch_payout":
+            # Prefer a larger UTXO so multi-output payouts stay well above dust.
+            best_idx = max(range(len(pool)), key=lambda i: float(pool[i]["amount"]))
+            return [pool.pop(best_idx)]
+        if shape == "consolidation":
+            # Prefer smaller UTXOs when consolidating.
+            pool.sort(key=lambda u: float(u["amount"]), reverse=True)
+            return [pool.pop() for _ in range(n_in)]
+        return [pool.pop() for _ in range(n_in)]
+
+    def _build_outputs(self, sender_host, sender_role, n_out, spendable):
+        all_keys = list(self.dest_pools.keys())
+        peer_keys = [k for k in all_keys if k[0] != sender_host] or all_keys
+        chosen = [self.rng.choice(self.dest_pools[self.rng.choice(peer_keys)])]
+        if n_out >= 2 and sender_role != "exchange_hot":
+            for addr in self.rng.sample(self.dest_pools[(sender_host, sender_role)], len(self.dest_pools[(sender_host, sender_role)])):
+                if addr not in chosen:
+                    chosen.append(addr)
                     break
-        while len(chosen_addrs) < n_out:
-            peer = self.rng.choice(node_names)
-            addr = self.rng.choice(self.dest_pools[peer])
-            if addr not in chosen_addrs:
-                chosen_addrs.append(addr)
+        while len(chosen) < n_out:
+            k = self.rng.choice(peer_keys)
+            addr = self.rng.choice(self.dest_pools[k])
+            if addr not in chosen:
+                chosen.append(addr)
 
         if n_out == 1:
-            return {chosen_addrs[0]: spendable}
+            return {chosen[0]: spendable}
 
-        # Split spendable across payment + change/batch outputs above dust.
         weights = [self.rng.uniform(0.2, 0.8) for _ in range(n_out)]
         total_w = sum(weights)
         total_sats = int(round(spendable * 100_000_000))
@@ -320,29 +442,41 @@ class TxGenerator:
             amounts_sats = [total_sats // n_out] * (n_out - 1)
             last_sats = total_sats - sum(amounts_sats)
         amounts_sats.append(last_sats)
-        return {addr: round(sats / 100_000_000, 8) for addr, sats in zip(chosen_addrs, amounts_sats)}
+        return {addr: round(sats / 100_000_000, 8) for addr, sats in zip(chosen, amounts_sats)}
 
     def _run(self):
-        node_names = list(self.nodes.keys())
+        rw = self.profile["wallet_role_weights"]
         while not self.stop_event.is_set():
-            available = [n for n in node_names if len(self.utxo_pools[n]) > 0]
-            if not available:
+            available_roles = [
+                role for role in rw
+                if any(len(self.utxo_pools.get((h, role), [])) > 0 for h in ROLE_HOSTS[role])
+            ]
+            if not available_roles:
                 break
-            sender = self.rng.choice(available)
-            pool = self.utxo_pools[sender]
-            shape, n_in, n_out = self._pick_shape(len(pool))
-            inputs = [pool.pop() for _ in range(n_in)]
+            role_weights = [rw[r] for r in available_roles]
+            role = self.rng.choices(available_roles, weights=role_weights, k=1)[0]
+            hosts = [h for h in ROLE_HOSTS[role] if len(self.utxo_pools.get((h, role), [])) > 0]
+            host = self.rng.choice(hosts)
+            pool = self.utxo_pools[(host, role)]
+
+            shape, n_in, n_out = self._pick_shape_for_role(role, pool)
+            inputs = self._pop_inputs(pool, shape, n_in, n_out)
             total_in = sum(float(u["amount"]) for u in inputs)
-            fee = fee_for_tx(self.addr_type, n_in, n_out)
+            fee = fee_for_tx(self.addr_type, len(inputs), n_out)
             spendable = round(total_in - fee, 8)
-            if spendable <= 0.0001 * n_out:
+            while spendable < 0.0001 * n_out and n_out > 1:
+                n_out -= 1
+                fee = fee_for_tx(self.addr_type, len(inputs), n_out)
+                spendable = round(total_in - fee, 8)
+            if spendable < 0.0001:
                 continue
 
             req = {
+                "wallet": role,
                 "inputs": [{"txid": u["txid"], "vout": u["vout"]} for u in inputs],
-                "outputs": self._build_outputs(sender, n_out, spendable),
+                "outputs": self._build_outputs(host, role, n_out, spendable),
             }
-            proc = self.workers[sender]
+            proc = self.workers[host]
             try:
                 proc.stdin.write(json.dumps(req) + "\n")
                 proc.stdin.flush()
@@ -350,14 +484,15 @@ class TxGenerator:
                 if reply.startswith("OK "):
                     self.sent += 1
                     self.shape_counts[shape] += 1
+                    self.role_counts[role] += 1
                 else:
                     self.errors += 1
                     if len(self.error_samples) < 5:
-                        self.error_samples.append(f"{sender}: {reply}")
+                        self.error_samples.append(f"{host}/{role}: {reply}")
             except OSError as exc:
                 self.errors += 1
                 if len(self.error_samples) < 5:
-                    self.error_samples.append(f"{sender}: {exc}")
+                    self.error_samples.append(f"{host}/{role}: {exc}")
 
             wait_s = self.rng.expovariate(self.tx_rate)
             if self.stop_event.wait(wait_s):
@@ -378,6 +513,7 @@ class TxGenerator:
         return {
             "sent": self.sent,
             "errors": self.errors,
+            "roles": dict(self.role_counts),
             "shapes": dict(self.shape_counts),
             "error_samples": self.error_samples,
         }
@@ -387,16 +523,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_setup = sub.add_parser("setup", help="Create txbench wallets and fan out confirmed UTXOs")
-    p_setup.add_argument("--utxos-per-node", type=int, default=150)
-    p_setup.add_argument("--amount", type=float, default=0.02)
+    p_setup = sub.add_parser("setup", help="Create role wallets and fan out heavy-tailed confirmed UTXOs")
     p_setup.add_argument("--addr-type", choices=ALL_ADDR_TYPES, default="mixed")
+    p_setup.add_argument("--scale", type=float, default=1.0, help="Scale factor on default UTXO counts per role")
+    p_setup.add_argument("--seed", type=int, default=7)
 
-    sub.add_parser("status", help="Show confirmed txbench UTXOs across active nodes")
+    sub.add_parser("status", help="Show confirmed role-wallet UTXOs across active nodes")
 
     args = parser.parse_args()
     if args.cmd == "setup":
-        setup_pool(args.utxos_per_node, args.amount, args.addr_type)
+        setup_pool(addr_type=args.addr_type, scale=args.scale, seed=args.seed)
     elif args.cmd == "status":
         print_status()
 
