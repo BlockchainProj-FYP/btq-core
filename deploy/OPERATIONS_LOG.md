@@ -305,10 +305,11 @@ private configuration out of Git.
   2. Redesigned `btq-dashboard/frontend/src/index.css` and `App.jsx` into a 5-hub sidebar (`Cluster Live`, `Telemetry & Guide`, `Workbench`, `Run Experiment`, `Node & Chain`), sticky top health/tip bar, and slide-over Activity Log drawer.
   3. Added zero-dependency interactive SVG charts in `src/components/Charts.jsx` (`NetworkTopologySvg`, `CrossRunBarSvg`, `LatencyRangeSvg`, `BlockTimelineSvg`, `SkewVectorSvg`, `StackedBar`), created `HowItWorks.jsx`, transformed `Analytics.jsx` into a Past Telemetry Explorer, and unified single-node RPC views behind `NodeRpcHeader.jsx`.
   4. Fixed `Mining.jsx` (`all` instead of `random`) and `TestRunner.jsx` (`all`/`mixed`/`completed`) to match `server.js` validators.
+  5. Fixed `NetworkTopologySvg` text and diagonal ping-pill overlaps, parallelized `tx_workload.py collect_status()` with `ThreadPoolExecutor`, and added a loading banner to `Wallets.jsx`.
 - **Verification:**
-  - `oxlint` passed (`0` errors on 24 files); `vite build` succeeded in `199ms`.
-  - `btq-dashboard.service` restarted and reported `active` on VM 145 (`127.0.0.1:4000`).
-  - `/api/experiments/runs` returned `22` runs (`E1_dash_1`: `wan_p50=25.666 ms`, `tx_p50=46.795 ms`); `/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks (`blk0_wt=3508 WU`, `tx_p50=18.301 ms`).
+  - `oxlint` passed (`0` errors on 24 files); `vite build` succeeded in `188ms`.
+  - `btq-dashboard.service` is `active` on VM 145 (`127.0.0.1:4000`).
+  - `/api/testbed/wallets` returned HTTP `200` in `2.40s` (down from sequential SSH timing); `/api/experiments/runs` returned `22` runs (`E1_dash_1`: `wan_p50=25.666 ms`, `tx_p50=46.795 ms`); `/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks (`blk0_wt=3508 WU`, `tx_p50=18.301 ms`).
 
 ## How to maintain this log
 

@@ -310,32 +310,48 @@ def classify_tier_amount(amt):
 
 
 def collect_status():
+    from concurrent.futures import ThreadPoolExecutor
+
     nodes = active_nodes()
-    entries = []
+    loaded_by_host = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {
+            h: pool.submit(cli_node, h, nd, None, "listwallets")
+            for h, nd in nodes.items()
+        }
+        for h, fut in futs.items():
+            try:
+                loaded_by_host[h] = set(json.loads(fut.result()))
+            except Exception:
+                loaded_by_host[h] = set()
+
     seen = set()
     wallet_candidates = [(h, r) for r, hosts in ROLE_HOSTS.items() for h in hosts]
     for h in nodes:
         wallet_candidates.append((h, "txbench"))
         wallet_candidates.append((h, "testbed_miner" if h == "node3" else "miner"))
 
+    tasks = []
     for host, wallet in wallet_candidates:
-        if host not in nodes or (host, wallet) in seen:
-            continue
-        seen.add((host, wallet))
+        if host in nodes and (host, wallet) not in seen:
+            seen.add((host, wallet))
+            tasks.append((host, wallet))
+
+    def inspect_one(pair):
+        host, wallet = pair
         node = nodes[host]
         try:
-            loaded = json.loads(cli_node(host, node, None, "listwallets"))
-            if wallet not in loaded:
+            if wallet not in loaded_by_host.get(host, set()):
                 try:
                     cli_node(host, node, None, "loadwallet", wallet)
                 except RuntimeError:
-                    continue
+                    return None
             winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo"))
             utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999"))
             by_kind = Counter(classify_utxo(u) for u in utxos)
             by_tier = Counter(classify_tier_amount(float(u["amount"])) for u in utxos)
             confirmed_btq = round(sum(float(u["amount"]) for u in utxos), 8)
-            entries.append({
+            return {
                 "host": host,
                 "wallet": wallet,
                 "role": wallet if wallet in ROLE_HOSTS else ("miner" if "miner" in wallet else "legacy_pool"),
@@ -347,10 +363,13 @@ def collect_status():
                 "unconfirmed_balance": winfo.get("unconfirmed_balance"),
                 "immature_balance": winfo.get("immature_balance"),
                 "txcount": winfo.get("txcount"),
-            })
+            }
         except Exception as exc:
-            entries.append({"host": host, "wallet": wallet, "error": str(exc)})
-    return entries
+            return {"host": host, "wallet": wallet, "error": str(exc)}
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(inspect_one, tasks))
+    return [r for r in results if r is not None]
 
 
 def print_status(as_json=False):

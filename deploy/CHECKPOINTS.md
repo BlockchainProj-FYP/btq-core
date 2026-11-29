@@ -7,18 +7,19 @@ Do not include credentials, private keys, wallet data, or raw node config.
 ## Current checkpoint
 
 **Completed task:** Redesigned `BlockchainProj-FYP/Frontend` into a visual,
-low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, and
-enriched `deploy/analyze_baseline.py` so `--list-runs --json` includes
-`lan`/`wan`/`network`/`tx` latency summaries + experiment series (`E0`/`E1`/`E2`)
-and `build_report()` joins `block_stats` weights into per-block timelines; fixed
-validation option parity in `Mining.jsx` and `TestRunner.jsx`.
+low-text 5-hub BTQ Testbed Control Plane and Past Telemetry Explorer, fixed
+`NetworkTopologySvg` text/pill overlaps and Abyaan region label, parallelized
+`deploy/tx_workload.py collect_status()` with `ThreadPoolExecutor` (reducing
+`/api/testbed/wallets` latency to `2.40s`) plus added a `Wallets.jsx` loading
+indicator, and enriched `deploy/analyze_baseline.py` JSON run summaries and
+per-block weights.
 
 **Evidence:** `oxlint` passed (`0` errors across `24` files) and `vite build`
-completed in `199ms` (`dist/assets/index-DD3X2PZl.js`); `btq-dashboard.service`
-is `active` on VM 145 (`127.0.0.1:4000`); `/api/experiments/runs` returned `22`
-enriched runs (`E1_dash_1`: `wan_p50=25.666 ms`, `tx_p50=46.795 ms`),
-`/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks
-(`blk0_wt=3508 WU`, `tx_p50=18.301 ms`), and `deploy/mesh_check.py` passed.
+completed in `188ms` (`dist/assets/index-B1bnw17K.js`); `btq-dashboard.service`
+is `active` on VM 145 (`127.0.0.1:4000`); `/api/testbed/wallets` returned HTTP
+`200` in `2.40s`, `/api/experiments/runs` returned `22` enriched runs,
+`/api/experiments/runs/E1_cal_smoke` returned `15` weighted blocks, and
+`deploy/mesh_check.py` passed.
 
 **Scope of this result:** Full control-plane integration and live service
 hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
