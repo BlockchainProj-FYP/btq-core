@@ -2,6 +2,7 @@
 """Statistical propagation analyzer for metrics.sqlite."""
 
 import argparse
+import json
 import math
 import sqlite3
 import sys
@@ -25,6 +26,22 @@ def percentile(data, pct):
     if f == c:
         return data[int(k)]
     return data[f] * (c - k) + data[c] * (k - f)
+
+
+def summarize(values):
+    if not values:
+        return None
+    vals = sorted(values)
+    return {
+        "n": len(vals),
+        "mean_ms": round(sum(vals) / len(vals), 3),
+        "min_ms": round(min(vals), 3),
+        "p50_ms": round(percentile(vals, 0.50), 3),
+        "p90_ms": round(percentile(vals, 0.90), 3),
+        "p95_ms": round(percentile(vals, 0.95), 3),
+        "p99_ms": round(percentile(vals, 0.99), 3),
+        "max_ms": round(max(vals), 3),
+    }
 
 
 def table_exists(cur, name):
@@ -138,6 +155,7 @@ def fetch_tx_summary(cur, run_id):
         "total_events": counts[1],
         "gaps": counts[2],
         "deltas": non_origin,
+        "summary": summarize(non_origin),
     }
 
 
@@ -156,30 +174,69 @@ def fetch_block_stats_summary(cur, run_id):
         return None
     return {
         "blocks": row[0],
-        "avg_tx": row[1],
-        "avg_size": row[2],
-        "avg_stripped": row[3],
-        "avg_weight": row[4],
+        "avg_tx": round(row[1], 2),
+        "avg_size": round(row[2], 1),
+        "avg_stripped": round(row[3], 1),
+        "avg_weight": round(row[4], 1),
         "max_weight": row[5],
     }
 
 
-def print_distribution(title, values):
-    if not values:
+def list_runs(as_json=False):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+    run_meta = {}
+    if table_exists(cur, "runs"):
+        for r in cur.execute(
+            "SELECT run_id, origin_node, seed, mean_interval_s, git_revision FROM runs"
+        ).fetchall():
+            run_meta[r[0]] = {
+                "origin_node": r[1],
+                "seed": r[2],
+                "mean_interval_s": r[3],
+                "git_revision": r[4],
+            }
+    rows = cur.execute(
+        """
+        SELECT run_id, COUNT(DISTINCT block_id), COUNT(*), COALESCE(SUM(gap), 0)
+        FROM block_events
+        GROUP BY run_id
+        ORDER BY run_id
+        """
+    ).fetchall()
+    out = []
+    for run_id, blocks, events, gaps in rows:
+        meta = run_meta.get(run_id, {})
+        tx_cnt = 0
+        if table_exists(cur, "tx_events"):
+            tx_cnt = cur.execute(
+                "SELECT COUNT(DISTINCT tx_id) FROM tx_events WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+        stats = fetch_block_stats_summary(cur, run_id)
+        out.append({
+            "run_id": run_id,
+            "blocks": blocks,
+            "block_events": events,
+            "block_gaps": gaps,
+            "unique_txs": tx_cnt,
+            "origin_node": meta.get("origin_node"),
+            "seed": meta.get("seed"),
+            "mean_interval_s": meta.get("mean_interval_s"),
+            "git_revision": meta.get("git_revision"),
+            "block_stats": stats,
+        })
+    conn.close()
+    if as_json:
+        print(json.dumps({"runs": out}))
         return
-    vals = sorted(values)
-    print(f"\n--- {title} ---")
-    print(f"  Samples (N) : {len(vals)}")
-    print(f"  Mean Delay  : {sum(vals) / len(vals):.3f} ms")
-    print(f"  Min Delay   : {min(vals):.3f} ms")
-    print(f"  Median (p50): {percentile(vals, 0.50):.3f} ms")
-    print(f"  p90 Delay   : {percentile(vals, 0.90):.3f} ms")
-    print(f"  p95 Delay   : {percentile(vals, 0.95):.3f} ms")
-    print(f"  p99 Delay   : {percentile(vals, 0.99):.3f} ms")
-    print(f"  Max Delay   : {max(vals):.3f} ms")
+    for r in out:
+        print(
+            f"{r['run_id']:20s} | blocks={r['blocks']:3d} events={r['block_events']:4d} "
+            f"txs={r['unique_txs']:3d} origin={str(r['origin_node'] or 'legacy'):8s} gaps={r['block_gaps']}"
+        )
 
 
-def analyze(run_id="E0_baseline", origin_override=None):
+def build_report(run_id="E0_baseline", origin_override=None):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     stored_origin = get_run_origin(cur, run_id, override=origin_override)
@@ -191,20 +248,32 @@ def analyze(run_id="E0_baseline", origin_override=None):
     rows = fetch_deltas(cur, run_id, origin=anchor_mode)
     tx_summary = fetch_tx_summary(cur, run_id)
     stats_summary = fetch_block_stats_summary(cur, run_id)
+    gaps = cur.execute(
+        "SELECT COALESCE(SUM(gap), 0) FROM block_events WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
+    run_meta = None
+    if table_exists(cur, "runs"):
+        r = cur.execute(
+            "SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if r:
+            run_meta = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3]}
     conn.close()
 
     if not rows:
-        print(f"No records found for run_id '{run_id}'.")
-        return
+        return None
 
     by_node = {}
     lan_deltas = []
     wan_deltas = []
     non_origin_deltas = []
     miner_counts = {}
+    per_block = {}
 
-    for _, node, delta, block_origin in rows:
+    for block_id, node, delta, block_origin in rows:
         by_node.setdefault(node, []).append(delta)
+        blk = per_block.setdefault(block_id, {"block_id": block_id, "origin": block_origin, "arrivals": {}})
+        blk["arrivals"][node] = round(delta, 3)
         if block_origin:
             if node == block_origin:
                 miner_counts[node] = miner_counts.get(node, 0) + 1
@@ -218,69 +287,116 @@ def analyze(run_id="E0_baseline", origin_override=None):
         elif delta > 0.05:
             non_origin_deltas.append(delta)
 
-    anchor_desc = f"origin={anchor_mode}" if anchor_mode else "anchor=MIN(t_ns)"
+    per_node = {node: summarize(vals) for node, vals in sorted(by_node.items())}
+    return {
+        "run_id": run_id,
+        "anchor": anchor_mode or "MIN(t_ns)",
+        "meta": run_meta,
+        "total_block_events": len(rows),
+        "block_gaps": gaps,
+        "block_stats": stats_summary,
+        "mined_blocks_by_origin": dict(sorted(miner_counts.items())),
+        "per_node": per_node,
+        "lan": summarize(lan_deltas),
+        "wan": summarize(wan_deltas),
+        "network_wide": summarize(non_origin_deltas),
+        "tx_propagation": {
+            "unique_txs": tx_summary["unique_txs"],
+            "total_events": tx_summary["total_events"],
+            "gaps": tx_summary["gaps"],
+            "summary": tx_summary["summary"],
+        } if tx_summary else None,
+        "blocks": list(per_block.values()),
+    }
+
+
+def print_distribution(title, stats):
+    if not stats:
+        return
+    print(f"\n--- {title} ---")
+    print(f"  Samples (N) : {stats['n']}")
+    print(f"  Mean Delay  : {stats['mean_ms']:.3f} ms")
+    print(f"  Min Delay   : {stats['min_ms']:.3f} ms")
+    print(f"  Median (p50): {stats['p50_ms']:.3f} ms")
+    print(f"  p90 Delay   : {stats['p90_ms']:.3f} ms")
+    print(f"  p95 Delay   : {stats['p95_ms']:.3f} ms")
+    print(f"  p99 Delay   : {stats['p99_ms']:.3f} ms")
+    print(f"  Max Delay   : {stats['max_ms']:.3f} ms")
+
+
+def analyze(run_id="E0_baseline", origin_override=None, as_json=False):
+    report = build_report(run_id, origin_override=origin_override)
+    if not report:
+        if as_json:
+            print(json.dumps({"error": f"No records found for run_id '{run_id}'."}))
+        else:
+            print(f"No records found for run_id '{run_id}'.")
+        return
+    if as_json:
+        print(json.dumps(report))
+        return
+
     print("\n=======================================================")
-    print(f" BASELINE PROPAGATION REPORT: {run_id} ({anchor_desc})")
-    print(f" Total block events analyzed: {len(rows)}")
+    print(f" BASELINE PROPAGATION REPORT: {report['run_id']} (anchor={report['anchor']})")
+    print(f" Total block events analyzed: {report['total_block_events']}")
     print("=======================================================\n")
 
-    if stats_summary:
+    if report["block_stats"]:
+        bs = report["block_stats"]
         print("--- Block Payload Summary ---")
         print(
-            f"  Blocks: {stats_summary['blocks']} | Avg Tx: {stats_summary['avg_tx']:.2f} | "
-            f"Avg Size: {stats_summary['avg_size']:.1f} B | Avg Stripped: {stats_summary['avg_stripped']:.1f} B | "
-            f"Avg Weight: {stats_summary['avg_weight']:.1f} WU (Max: {stats_summary['max_weight']} WU)\n"
+            f"  Blocks: {bs['blocks']} | Avg Tx: {bs['avg_tx']:.2f} | "
+            f"Avg Size: {bs['avg_size']:.1f} B | Avg Stripped: {bs['avg_stripped']:.1f} B | "
+            f"Avg Weight: {bs['avg_weight']:.1f} WU (Max: {bs['max_weight']} WU)\n"
         )
 
-    if len(miner_counts) > 1:
-        print(f"--- Mined Blocks by Origin ---\n  {dict(sorted(miner_counts.items()))}\n")
+    if len(report["mined_blocks_by_origin"]) > 1:
+        print(f"--- Mined Blocks by Origin ---\n  {report['mined_blocks_by_origin']}\n")
 
     print("--- Per-Node Arrival Delays (All Observations) ---")
-    for node, vals in sorted(by_node.items()):
-        vals_sorted = sorted(vals)
-        mean_v = sum(vals_sorted) / len(vals_sorted)
-        p50_v = percentile(vals_sorted, 0.50)
-        p95_v = percentile(vals_sorted, 0.95)
-        min_v = min(vals_sorted)
-        max_v = max(vals_sorted)
+    for node, s in report["per_node"].items():
         print(
-            f"  {node:5s} | Mean: {mean_v:6.2f} ms | p50: {p50_v:6.2f} ms | "
-            f"p95: {p95_v:6.2f} ms | Min: {min_v:6.2f} ms | Max: {max_v:6.2f} ms (n={len(vals)})"
+            f"  {node:5s} | Mean: {s['mean_ms']:6.2f} ms | p50: {s['p50_ms']:6.2f} ms | "
+            f"p95: {s['p95_ms']:6.2f} ms | Min: {s['min_ms']:6.2f} ms | Max: {s['max_ms']:6.2f} ms (n={s['n']})"
         )
 
-    print_distribution("Intra-Tenancy LAN Transit (Non-Origin)", lan_deltas)
-    print_distribution("Cross-Tenancy WAN Transit (Non-Origin)", wan_deltas)
-    print_distribution("Network Wide Transit Latency (Excluding Origin)", non_origin_deltas)
+    print_distribution("Intra-Tenancy LAN Transit (Non-Origin)", report["lan"])
+    print_distribution("Cross-Tenancy WAN Transit (Non-Origin)", report["wan"])
+    print_distribution("Network Wide Transit Latency (Excluding Origin)", report["network_wide"])
 
-    if tx_summary:
+    if report["tx_propagation"]:
+        tx = report["tx_propagation"]
         print(
             f"\n--- Mempool Tx Propagation (hashtx, anchor=MIN(t_ns)) ---"
-            f"\n  Unique Txs  : {tx_summary['unique_txs']} | Events: {tx_summary['total_events']} | Gaps: {tx_summary['gaps']}"
+            f"\n  Unique Txs  : {tx['unique_txs']} | Events: {tx['total_events']} | Gaps: {tx['gaps']}"
         )
-        if tx_summary["deltas"]:
-            vals = tx_summary["deltas"]
-            print(f"  Samples (N) : {len(vals)}")
-            print(f"  Mean Delay  : {sum(vals) / len(vals):.3f} ms")
-            print(f"  Median (p50): {percentile(vals, 0.50):.3f} ms")
-            print(f"  p95 Delay   : {percentile(vals, 0.95):.3f} ms")
-            print(f"  p99 Delay   : {percentile(vals, 0.99):.3f} ms")
-            print(f"  Max Delay   : {max(vals):.3f} ms")
+        if tx["summary"]:
+            s = tx["summary"]
+            print(f"  Samples (N) : {s['n']}")
+            print(f"  Mean Delay  : {s['mean_ms']:.3f} ms")
+            print(f"  Median (p50): {s['p50_ms']:.3f} ms")
+            print(f"  p95 Delay   : {s['p95_ms']:.3f} ms")
+            print(f"  p99 Delay   : {s['p99_ms']:.3f} ms")
+            print(f"  Max Delay   : {s['max_ms']:.3f} ms")
 
     print("\n=======================================================\n")
 
 
-def analyze_pair(run_a, run_b):
+def analyze_pair(run_a, run_b, as_json=False):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     origin_a = get_run_origin(cur, run_a)
     origin_b = get_run_origin(cur, run_b)
     if not origin_a or not origin_b or origin_a == origin_b or "all" in (origin_a, origin_b):
         conn.close()
-        print(
+        msg = (
             f"Paired analysis requires two single-origin runs with distinct stored origins "
-            f"(got {run_a}: {origin_a}, {run_b}: {origin_b}).",
-            file=sys.stderr,
+            f"(got {run_a}: {origin_a}, {run_b}: {origin_b})."
         )
+        if as_json:
+            print(json.dumps({"error": msg}))
+        else:
+            print(msg, file=sys.stderr)
         sys.exit(1)
 
     rows_a = fetch_deltas(cur, run_a, origin=origin_a)
@@ -290,7 +406,11 @@ def analyze_pair(run_a, run_b):
     fwd = sorted(delta for _, node, delta, _ in rows_a if node == origin_b)
     rev = sorted(delta for _, node, delta, _ in rows_b if node == origin_a)
     if not fwd or not rev:
-        print("Missing counterpart observations between paired runs.", file=sys.stderr)
+        msg = "Missing counterpart observations between paired runs."
+        if as_json:
+            print(json.dumps({"error": msg}))
+        else:
+            print(msg, file=sys.stderr)
         sys.exit(1)
 
     fwd_p50 = percentile(fwd, 0.50)
@@ -298,15 +418,34 @@ def analyze_pair(run_a, run_b):
     fwd_mean = sum(fwd) / len(fwd)
     rev_mean = sum(rev) / len(rev)
 
+    res = {
+        "origin_a": origin_a,
+        "origin_b": origin_b,
+        "forward_run": run_a,
+        "reverse_run": run_b,
+        "forward_n": len(fwd),
+        "reverse_n": len(rev),
+        "fwd_p50_ms": round(fwd_p50, 3),
+        "fwd_mean_ms": round(fwd_mean, 3),
+        "rev_p50_ms": round(rev_p50, 3),
+        "rev_mean_ms": round(rev_mean, 3),
+        "true_one_way_p50_ms": round((fwd_p50 + rev_p50) / 2, 3),
+        "true_one_way_mean_ms": round((fwd_mean + rev_mean) / 2, 3),
+        "est_skew_ms": round((fwd_p50 - rev_p50) / 2, 3),
+    }
+    if as_json:
+        print(json.dumps(res))
+        return
+
     print("\n=======================================================")
     print(f" BI-DIRECTIONAL SKEW-CANCELLED REPORT: {origin_a} <-> {origin_b}")
     print(f" Forward: {run_a} (n={len(fwd)}) | Reverse: {run_b} (n={len(rev)})")
     print("=======================================================")
     print(f"  {origin_a} -> {origin_b} : p50 = {fwd_p50:7.3f} ms | Mean = {fwd_mean:7.3f} ms")
     print(f"  {origin_b} -> {origin_a} : p50 = {rev_p50:7.3f} ms | Mean = {rev_mean:7.3f} ms")
-    print(f"  True One-Way (p50) : {(fwd_p50 + rev_p50) / 2:7.3f} ms")
-    print(f"  True One-Way (Mean): {(fwd_mean + rev_mean) / 2:7.3f} ms")
-    print(f"  Est. Skew ({origin_b} - {origin_a}, p50): {(fwd_p50 - rev_p50) / 2:+7.3f} ms")
+    print(f"  True One-Way (p50) : {res['true_one_way_p50_ms']:7.3f} ms")
+    print(f"  True One-Way (Mean): {res['true_one_way_mean_ms']:7.3f} ms")
+    print(f"  Est. Skew ({origin_b} - {origin_a}, p50): {res['est_skew_ms']:+7.3f} ms")
     print("=======================================================\n")
 
 
@@ -314,6 +453,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", nargs="?", default="E0_baseline", help="Run ID to analyze")
     parser.add_argument("--origin", help="Override mining origin node (e.g. node1)")
+    parser.add_argument("--list-runs", action="store_true", help="List all runs in metrics.sqlite")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     parser.add_argument(
         "--pair",
         nargs=2,
@@ -322,10 +463,12 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.pair:
-        analyze_pair(args.pair[0], args.pair[1])
+    if args.list_runs:
+        list_runs(as_json=args.json)
+    elif args.pair:
+        analyze_pair(args.pair[0], args.pair[1], as_json=args.json)
     else:
-        analyze(args.run_id, origin_override=args.origin)
+        analyze(args.run_id, origin_override=args.origin, as_json=args.json)
 
 
 if __name__ == "__main__":

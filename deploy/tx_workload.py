@@ -297,18 +297,149 @@ def setup_pool(addr_type="mixed", scale=1.0, seed=7):
     print_status()
 
 
-def print_status():
+def classify_tier_amount(amt):
+    if amt < 0.005:
+        return "micro_lt_0.005"
+    if amt < 0.02:
+        return "small_0.005_0.02"
+    if amt < 0.1:
+        return "medium_0.02_0.1"
+    if amt < 0.5:
+        return "large_0.1_0.5"
+    return "whale_ge_0.5"
+
+
+def collect_status():
     nodes = active_nodes()
-    for role, hosts in ROLE_HOSTS.items():
-        for host in hosts:
-            if host not in nodes:
-                continue
-            ensure_wallet(host, nodes[host], role)
-            utxos = json.loads(cli_node(host, nodes[host], role, "listunspent", "1", "9999999"))
-            counts = Counter(classify_utxo(u) for u in utxos)
-            total_bal = sum(float(u["amount"]) for u in utxos)
-            summary = ", ".join(f"{k}={counts[k]}" for k in (*CLASSICAL_TYPES, "p2mr") if counts[k])
-            print(f"{host}/{role}: utxos={len(utxos)} ({summary or 'empty'}) balance={total_bal:.8f} BTQ")
+    entries = []
+    seen = set()
+    wallet_candidates = [(h, r) for r, hosts in ROLE_HOSTS.items() for h in hosts]
+    for h in nodes:
+        wallet_candidates.append((h, "txbench"))
+        wallet_candidates.append((h, "testbed_miner" if h == "node3" else "miner"))
+
+    for host, wallet in wallet_candidates:
+        if host not in nodes or (host, wallet) in seen:
+            continue
+        seen.add((host, wallet))
+        node = nodes[host]
+        try:
+            loaded = json.loads(cli_node(host, node, None, "listwallets"))
+            if wallet not in loaded:
+                try:
+                    cli_node(host, node, None, "loadwallet", wallet)
+                except RuntimeError:
+                    continue
+            winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo"))
+            utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999"))
+            by_kind = Counter(classify_utxo(u) for u in utxos)
+            by_tier = Counter(classify_tier_amount(float(u["amount"])) for u in utxos)
+            confirmed_btq = round(sum(float(u["amount"]) for u in utxos), 8)
+            entries.append({
+                "host": host,
+                "wallet": wallet,
+                "role": wallet if wallet in ROLE_HOSTS else ("miner" if "miner" in wallet else "legacy_pool"),
+                "utxos": len(utxos),
+                "by_kind": {k: by_kind[k] for k in (*CLASSICAL_TYPES, "p2mr") if by_kind[k]},
+                "by_tier": dict(by_tier),
+                "confirmed_btq": confirmed_btq,
+                "balance": winfo.get("balance"),
+                "unconfirmed_balance": winfo.get("unconfirmed_balance"),
+                "immature_balance": winfo.get("immature_balance"),
+                "txcount": winfo.get("txcount"),
+            })
+        except Exception as exc:
+            entries.append({"host": host, "wallet": wallet, "error": str(exc)})
+    return entries
+
+
+def print_status(as_json=False):
+    entries = collect_status()
+    if as_json:
+        print(json.dumps({"wallets": entries}))
+        return
+    for e in entries:
+        if e.get("error"):
+            print(f"{e['host']}/{e['wallet']}: ERROR {e['error']}")
+            continue
+        if e["role"] not in ROLE_HOSTS and e["utxos"] == 0 and (e.get("balance") or 0) == 0:
+            continue
+        summary = ", ".join(f"{k}={v}" for k, v in e["by_kind"].items())
+        print(
+            f"{e['host']}/{e['wallet']}: utxos={e['utxos']} ({summary or 'empty'}) "
+            f"balance={e['confirmed_btq']:.8f} BTQ"
+        )
+
+
+def send_custom_tx(from_node, from_wallet, to_node, to_wallet, to_address, addr_type, n_in, n_out, dry_run=False):
+    nodes = active_nodes()
+    if from_node not in nodes:
+        raise RuntimeError(f"Unknown from_node: {from_node}")
+    node = nodes[from_node]
+    ensure_wallet(from_node, node, from_wallet)
+    utxos = json.loads(cli_node(from_node, node, from_wallet, "listunspent", "1", "9999999"))
+    eligible = [u for u in utxos if matches_addr_type(u, addr_type) and float(u["amount"]) >= 0.001]
+    if not eligible:
+        eligible = [u for u in utxos if float(u["amount"]) >= 0.001]
+    if len(eligible) < n_in:
+        raise RuntimeError(f"{from_node}/{from_wallet} has only {len(eligible)} eligible UTXOs (need {n_in})")
+
+    eligible.sort(key=lambda u: float(u["amount"]), reverse=True)
+    inputs = eligible[:n_in]
+    total_in = sum(float(u["amount"]) for u in inputs)
+    eff_type = "p2mr" if (addr_type == "p2mr" or any(classify_utxo(u) == "p2mr" for u in inputs)) else addr_type
+    fee = fee_for_tx(eff_type, n_in, n_out)
+    spendable = round(total_in - fee, 8)
+    if spendable < 0.0001 * n_out:
+        raise RuntimeError(f"Input sum {total_in:.8f} BTQ too small for {n_out} outputs + {fee:.8f} fee")
+
+    dest_kind = "bech32" if addr_type == "mixed" else addr_type
+    dests = []
+    if to_address:
+        dests.append(to_address)
+    else:
+        tgt_node = to_node if to_node in nodes else from_node
+        ensure_wallet(tgt_node, nodes[tgt_node], to_wallet)
+        dests.extend(batch_new_addresses(tgt_node, nodes[tgt_node], [(to_wallet, dest_kind, 1)])[0])
+    while len(dests) < n_out:
+        addr = batch_new_addresses(from_node, node, [(from_wallet, dest_kind, 1)])[0][0]
+        if addr not in dests:
+            dests.append(addr)
+
+    total_sats = int(round(spendable * 100_000_000))
+    per_out = total_sats // n_out
+    outputs = {}
+    for i, addr in enumerate(dests):
+        sats = per_out if i < n_out - 1 else total_sats - per_out * (n_out - 1)
+        outputs[addr] = round(sats / 100_000_000, 8)
+
+    raw = cli_node(
+        from_node, node, from_wallet, "createrawtransaction",
+        json.dumps([{"txid": u["txid"], "vout": u["vout"]} for u in inputs]),
+        json.dumps(outputs),
+    )
+    signed = json.loads(cli_node(from_node, node, from_wallet, "signrawtransactionwithwallet", raw))
+    if not signed.get("complete"):
+        raise RuntimeError(f"Signing incomplete: {signed.get('errors')}")
+    decoded = json.loads(cli_node(from_node, node, None, "decoderawtransaction", signed["hex"]))
+    txid = decoded["txid"]
+    if not dry_run:
+        txid = cli_node(from_node, node, from_wallet, "sendrawtransaction", signed["hex"])
+
+    return {
+        "txid": txid,
+        "broadcast": not dry_run,
+        "from": f"{from_node}/{from_wallet}",
+        "fee_btq": fee,
+        "total_in_btq": round(total_in, 8),
+        "size": decoded.get("size"),
+        "vsize": decoded.get("vsize"),
+        "weight": decoded.get("weight"),
+        "inputs": [{"txid": u["txid"], "vout": u["vout"], "amount": u["amount"], "kind": classify_utxo(u)} for u in inputs],
+        "outputs": outputs,
+        "hex": signed["hex"],
+        "decoded": decoded,
+    }
 
 
 class TxGenerator:
@@ -528,13 +659,30 @@ def main():
     p_setup.add_argument("--scale", type=float, default=1.0, help="Scale factor on default UTXO counts per role")
     p_setup.add_argument("--seed", type=int, default=7)
 
-    sub.add_parser("status", help="Show confirmed role-wallet UTXOs across active nodes")
+    p_status = sub.add_parser("status", help="Show confirmed role-wallet UTXOs across active nodes")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON inventory")
+
+    p_custom = sub.add_parser("send-custom", help="Build, sign, and optionally broadcast one custom tx")
+    p_custom.add_argument("--from-node", default="node1")
+    p_custom.add_argument("--from-wallet", default="retail_modern")
+    p_custom.add_argument("--to-node", default="node3")
+    p_custom.add_argument("--to-wallet", default="retail_modern")
+    p_custom.add_argument("--to-address", default="")
+    p_custom.add_argument("--addr-type", choices=ALL_ADDR_TYPES, default="bech32")
+    p_custom.add_argument("--n-in", type=int, default=1)
+    p_custom.add_argument("--n-out", type=int, default=2)
+    p_custom.add_argument("--dry-run", action="store_true")
 
     args = parser.parse_args()
     if args.cmd == "setup":
         setup_pool(addr_type=args.addr_type, scale=args.scale, seed=args.seed)
     elif args.cmd == "status":
-        print_status()
+        print_status(as_json=args.json)
+    elif args.cmd == "send-custom":
+        print(json.dumps(send_custom_tx(
+            args.from_node, args.from_wallet, args.to_node, args.to_wallet,
+            args.to_address or None, args.addr_type, args.n_in, args.n_out, dry_run=args.dry_run
+        )))
 
 
 if __name__ == "__main__":

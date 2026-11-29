@@ -6,33 +6,37 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Extended `deploy/sample_mainnet.py` (blocks `977993–978002`,
-`616` non-coinbase txs, `1,105` spendable outputs) to extract output value
-quantiles/tiers, batch/consolidation sizes, and wallet-role shares; documented
-all API, analytics, and academic sources in `deploy/WORKLOAD_SOURCES.md`;
-refactored `deploy/tx_workload.py` to model unequal role-based wallets
-(`retail_modern` on `node1`–`node4`, `exchange_hot` on `node1`/`node3`,
-`legacy_svc` on `node2`/`node4`) with heavy-tailed UTXO denominations
-(`0.004–1.0 BTQ`); and verified `E1_cal_smoke` on `v0.6.0`.
+**Completed task:** Integrated the BTQ testbed suite (`mesh_check.py`, `chronyc`,
+peer matrix/dialer, cross-node block verification, multi-node mempool parity,
+role-wallet UTXO inspector & fan-out, transaction creation studio, mining
+control, SSE-streamed `run_telemetry.py` test runner, and `metrics.sqlite`
+experiment analytics/pair comparison) into `BlockchainProj-FYP/Frontend`
+(`btq-dashboard`), backed by new JSON CLI helpers in `btq-core`
+(`deploy/cluster_inspect.py`, `--json`/`--list-runs` on `analyze_baseline.py`,
+`status --json` and `send-custom` on `tx_workload.py`), and hosted the live
+dashboard service on VM 145 (`node1`, `127.0.0.1:4000`) via
+`btq-dashboard.service`.
 
-**Evidence:** `deploy/tx_workload.py setup --addr-type mixed` funded `520`
-confirmed role-wallet UTXOs (`retail_modern`: `80` / `1.09–1.46 BTQ` per VM;
-`exchange_hot`: `70` / `17.37–19.63 BTQ` on `node1`/`node3`; `legacy_svc`: `30`
-/ `1.62–1.66 BTQ` on `node2`/`node4`). `E1_cal_smoke` (`--origin all --blocks 15
---tx-rate 4 --tx-type mixed`) passed pre/post `chronyc` (`<= 0.218 ms`) and
-`mesh_check.py`, sending `60` txs with `0` errors (`retail_modern=44`,
-`exchange_hot=11`, `legacy_svc=5`), ingesting `60` block events, `15`
-`block_stats` rows (`Avg Tx: 4.20`, `Avg Size: 1034.1 B`,
-`Avg Weight: 10082.1 WU`), and `418` `tx_events` with `0` ZMQ gaps (WAN block
-$p_{50} = 19.172\text{ ms}$, `hashtx` $p_{50} = 18.301\text{ ms}$).
+**Evidence:** `oxlint` passed (`0` errors) and `vite build` produced `dist/` on
+VM 145; `btq-dashboard.service` is `active (running)` using `/usr/bin/node` and
+mode-`0600` loopback credentials; HTTP `200` checks passed across `/`,
+`/api/cluster/{status,peers,block-check,mempool}`,
+`/api/testbed/{wallets,profile,tx/create}`, `/api/experiments/runs`,
+`/api/experiments/runs/E1_cal_smoke` (`lan_p50=0.897 ms`, `wan_p50=19.172 ms`),
+`/api/experiments/pair?fwd=E0_v2_s7_fwd&rev=E0_v2_s7_rev`
+(`true_one_way_p50_ms=16.574 ms`), and cross-node `/api/rpc` (`node2` height
+`757`); `deploy/mesh_check.py` returned `PASS` across `node1`–`node4` at height
+`757`.
 
-**Scope of this result:** Smoke verification of the calibrated, role-based
-classical workload (`E1_cal_smoke`) on `v0.6.0`. Multi-seed E1 and Dilithium5
-P2MR (E2) comparison runs are next.
+**Scope of this result:** Full control-plane integration and live service
+hosting on VM 145 (`127.0.0.1:4000`, SSH-tunneled by operators). Single-seed
+and multi-seed Condition E1 (`mixed`) vs Condition E2 (`p2mr`) experiments can
+now be launched and inspected either from the CLI or the dashboard.
 
-**Next task:** Run the multi-seed Condition E1 suite (`--tx-type mixed`) and
-Condition E2 suite (`--tx-type p2mr`) across the role-based wallets on `v0.6.0`
-for direct empirical comparison.
+**Next task:** Run the multi-seed Condition E1 (`--tx-type mixed`) and
+Condition E2 (`--tx-type p2mr`) suites across the role-based wallets on `v0.6.0`
+(via `deploy/run_telemetry.py` or the dashboard Test Runner) and compare them in
+Experiment Analytics.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4`
 times out, which is non-blocking because `node3`/`node4` outbound connections
@@ -70,6 +74,7 @@ operator.
 | Upgrade 4-VM mesh to `v0.6.0` (Dilithium5) | Rebased `deploy/README.md` onto `ff0e695e9` (`btq-ag` `release/v0.6.0-testnet`), rebuilt `btqd` and `btq-cli` on `node1`–`node4`, and restarted systemd services. | All 4 nodes report `BTQ Core version v0.6.0`, `source_tree=b6d4887fc3d7`, height `605`, `unique_peers=3`, and `mesh_check.py` `PASS`. |
 | Mainnet-sampled mixed E1 profile | Added `deploy/sample_mainnet.py` + `deploy/workload_profile.yaml` (`mempool.space` blocks `977982–977996`, 1,271 txs), added `mixed` multi-shape tx generation, and ran `E1_mixed_smoke`. | 64 multi-shape txs (`0` errors) across `bech32`/`bech32m`/`p2sh-segwit`/`legacy`; 15 blocks (`Avg Size: 1164.1 B`, `Avg Weight: 11328.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 45.944\text{ ms}$. |
 | Role-based wallet calibration (`E1_cal_smoke`) | Extended `sample_mainnet.py` (`blocks 977993–978002`, 616 txs / 1,105 outputs), documented sources in `WORKLOAD_SOURCES.md`, refactored `tx_workload.py` into unequal role wallets with heavy-tailed UTXOs, and ran `E1_cal_smoke`. | `520` role UTXOs funded; `60` txs (`0` errors: `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), `15` blocks (`Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), 0 ZMQ gaps; WAN $p_{50} = 19.172\text{ ms}$. |
+| Full testbed dashboard integration on VM 145 | Added `deploy/cluster_inspect.py` + JSON outputs in `analyze_baseline.py`/`tx_workload.py`; built multi-node Express+React control plane in `BlockchainProj-FYP/Frontend` (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`, and node-switched single-node pages); hosted on VM 145 (`127.0.0.1:4000`, `btq-dashboard.service`). | `oxlint` (`0` errors) and `vite build` passed; systemd unit `active (running)`; all cluster, wallet, dry-run tx, experiment report/pair, and `node2` SSH RPC endpoints returned HTTP `200`; `mesh_check.py` `PASS` at height `757`. |
 
 ## Update after the next task
 

@@ -280,6 +280,22 @@ private configuration out of Git.
   - `deploy/tx_workload.py setup --addr-type mixed` created/funded `520` role UTXOs across 8 wallets (`1.09–1.46 BTQ` per `retail_modern`, `17.37–19.63 BTQ` per `exchange_hot`, `1.62–1.66 BTQ` per `legacy_svc`) after automatic maturation mining on `node1/miner`.
   - `deploy/run_telemetry.py E1_cal_smoke --origin all --blocks 15 --seed 7 --mean-interval 2.0 --tx-rate 4 --tx-type mixed --clock-gate-ms 2.5` sent `60` txs (`0` errors; `retail_modern=44`, `exchange_hot=11`, `legacy_svc=5`), ingested `60` block events, `15` `block_stats` rows (`Avg Tx: 4.20`, `Avg Size: 1034.1 B`, `Avg Weight: 10082.1 WU`), and `418` `tx_events` (`0` gaps; LAN $p_{50} = 0.897\text{ ms}$, WAN $p_{50} = 19.172\text{ ms}$, `hashtx` $p_{50} = 18.301\text{ ms}$).
 
+---
+
+### Checkpoint: Full Testbed Dashboard Integration & VM 145 Deployment (`BlockchainProj-FYP/Frontend`)
+- **Problem / Goal:** The existing `btq-dashboard` on VM 84 only talked to `node2` RPC and exposed basic single-node explorer/wallet views without access to `mesh_check.py`, cross-node block/mempool checks, `chronyc` status, role wallets, calibrated workload setup, `run_telemetry.py`, or `metrics.sqlite` analytics (which reside on VM 145).
+- **Changes Made:**
+  1. Added `deploy/cluster_inspect.py` (`status`, `peers`, `block-check`, `mempool`, `mine` JSON subcommands) and added `--json` / `--list-runs` / `send-custom` interfaces to `deploy/analyze_baseline.py` and `deploy/tx_workload.py`.
+  2. Configured write-enabled `github-frontend` deploy key on VM 145 and cloned `BlockchainProj-FYP/Frontend` to `/home/ubuntu/Frontend`.
+  3. Extended `btq-dashboard/server/server.js` with multi-node `/api/rpc` (`node1` local HTTP RPC, `node2`–`node4` via `ssh` `btq-cli`), `/api/cluster/{status,peers,block-check,mempool}`, `/api/testbed/{wallets,profile,tx/create,mine,wallets/setup}`, `/api/experiments/{runs,runs/:runId,pair,run}`, and an SSE streaming job manager (`/api/jobs/{current,:jobId/stream,abort}`).
+  4. Built and wired the React pages (`Overview`, `MeshPeers`, `Blocks`, `Wallets`, `TxStudio`, `Mining`, `Mempool`, `TestRunner`, `Analytics`) plus node-selector (`node1`–`node4`) support across `Addresses`, `Transactions`, `Deployments`, `Console`, and `History`.
+  5. Updated `deploy/systemd/btq-dashboard.service` for VM 145 (`/usr/bin/node`), created private mode-`0600` `server/.env` from local `btq.conf` RPC credentials, built `frontend/dist`, and enabled `btq-dashboard.service` on `127.0.0.1:4000`.
+- **Verification:**
+  - `python3 -m py_compile` passed on `cluster_inspect.py`, `analyze_baseline.py`, and `tx_workload.py`.
+  - `node --check server.js`, `npm run lint` (`0` errors), and `npm run build` passed.
+  - `sudo systemctl status btq-dashboard.service` showed `active (running)` on `127.0.0.1:4000`.
+  - Verified HTTP `200` across `/`, `/api/cluster/status` (`pass=true`, 4 nodes), `/api/cluster/peers` (12 directed edges), `/api/cluster/block-check` (`consistent=true`), `/api/cluster/mempool`, `/api/testbed/wallets` (16 wallet entries), `/api/testbed/profile`, `/api/blocks?limit=3`, `/api/experiments/runs` (21 runs), `/api/experiments/runs/E1_cal_smoke` (`lan_p50=0.897 ms`, `wan_p50=19.172 ms`), `/api/experiments/pair?fwd=E0_v2_s7_fwd&rev=E0_v2_s7_rev` (`true_one_way_p50_ms=16.574 ms`), `POST /api/testbed/tx/create` (`dryRun=true`, `vsize=142`), `POST /api/rpc` targeting `node2` (`blocks=757`), and `deploy/mesh_check.py` (`PASS`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
