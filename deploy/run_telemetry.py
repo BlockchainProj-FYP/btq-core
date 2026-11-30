@@ -509,6 +509,12 @@ def main():
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
+    mp_info = json.loads(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getmempoolinfo"))
+    if int(mp_info.get("size") or 0) > 0:
+        print(f"Clearing {mp_info['size']} leftover mempool txs before starting probes...", flush=True)
+        run_node("node1", active["node1"], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(args.address)}")
+        time.sleep(1.0)
+
     tx_gen = None
     if args.tx_rate > 0:
         tx_gen = TxGenerator(
@@ -523,9 +529,9 @@ def main():
     tx_summary = None
     snapshot_rows = []
     try:
-        sampler.start()
         if tx_gen:
             tx_gen.start()
+        sampler.start()
         if args.compete:
             block_origins, fork_rows = mine_compete(
                 active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
@@ -538,6 +544,7 @@ def main():
         if tx_gen:
             tx_summary = tx_gen.stop()
             print(f"TxGenerator summary: {tx_summary}", flush=True)
+            time.sleep(0.5)
         snapshot_rows = sampler.stop()
         print(f"Captured {len(snapshot_rows)} live node snapshots (every {sample_interval_s}s)", flush=True)
         stop_probes(active, local_proc, remote_pids)

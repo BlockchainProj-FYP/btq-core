@@ -397,6 +397,21 @@ private configuration out of Git.
   - `python3 -m py_compile` passed on all 5 updated Python files; `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`205ms`), and `sudo systemctl restart btq-dashboard.service` succeeded.
   - `.venv/bin/python deploy/run_telemetry.py E1_k6_wave_120s --duration 120 --compete --mean-interval 2.0 --tx-rate 40 --tx-type mixed --tx-schedule wave --seed 19 --clock-gate-ms 2.5`: `2,244` txs emitted (`752` chained, `0` errors), `64` Poisson blocks mined (`Avg Tx: 38.31`, `Avg Weight: 89,537.9 WU`, `Max: 654,699 WU`), `190` snapshot rows (`38` intervals, peak `321` mempool txs / `41.94 KB`, `max_chrony <= 0.0047 ms`), `384` block ZMQ events, and `25,225` tx ZMQ events (`0` gaps; `hashtx` $p_{50} = 16.029\text{ ms}$, $p_{95} = 64.530\text{ ms}$). Verified HTTP `200` on `/api/experiments/runs/E1_k6_wave_120s/timeseries?fresh=1` (`duration_s=145.92`, `bucket_s=5`, `snapshots=38`, `blocks=64`, `buckets=30`).
 
+---
+
+### Checkpoint: Time-Series ZMQ Timestamp, Warmup & Dual-Axis Latency Fixes (`E1_k6_wave_fix_60s`)
+- **Problem / Diagnosis:** Inspection of `E1_k6_wave_120s` charts and `metrics.sqlite` uncovered three measurement/rendering distortions:
+  1. `src/zmq/zmqnotificationinterface.cpp` invokes `NotifyTransaction(tx)` (`hashtx`) both in `TransactionAddedToMempool` and again for every mined transaction in `BlockConnected`. Because `deploy/aggregate.py` used `INSERT OR REPLACE INTO tx_events` on `(tx_id, node_id, run_id)`, the later block-confirmation event overwrote the true mempool-entry timestamp (`47–54 s` collapsed to `0 tx/s` followed by a `320`-tx block spike at `55 s`, and artificially pulled `hashtx` $p_{50}$ to compact-block time `~16 ms`).
+  2. `deploy/run_telemetry.py` started `SnapshotSampler` before `TxGenerator.start()` finished its ~15-second pre-run UTXO scan, and did not clear leftover regtest mempool txs (`165` txs / `21.14 KB`), creating a `0–15 s` flat shelf before bucket `3`.
+  3. In `TimeSeriesSvgPanel` (`Charts.jsx`), `4` trailing shutdown txs (`hashtx_p50_ms = 1,673 ms`) inflated Chart 3's single Y-axis to `1,924 ms`, squashing active `14–120 ms` block-relay curves; once true mempool `INV` trickle timing (`~2.4 s`) was restored, placing `WAN` (`~0–200 ms`) and `hashtx` (`~1.3–3.3 s`) on one Y-axis likewise compressed block latency.
+- **Changes Made:**
+  1. `deploy/aggregate.py`: Replaced `INSERT OR REPLACE` on `block_events` and `tx_events` with `ON CONFLICT(...) DO UPDATE ... WHERE excluded.t_ns < {table}.t_ns` so earliest arrival timestamps are preserved.
+  2. `deploy/run_telemetry.py`: Cleared any leftover mempool txs in pre-flight before starting probes, moved `sampler.start()` after `tx_gen.start()`, and added a `0.5 s` post-`tx_gen.stop()` settle delay before stopping probes.
+  3. `btq-dashboard/frontend/src/components/Charts.jsx`: Filtered `hashtx_p50_ms` points below `< 5` txs when `blocks == 0`, clamped values cleanly, and split Chart 3 onto dual Y-axes (`WAN p50/p95` left axis in `ms`, `hashtx p50` right axis in `s`/`ms`).
+- **Verification:**
+  - `python3 -m py_compile deploy/aggregate.py deploy/run_telemetry.py` exited `0`; `vite build` succeeded (`211ms`).
+  - `.venv/bin/python deploy/run_telemetry.py E1_k6_wave_fix_60s --origin all --compete --duration 60 --mean-interval 2.5 --tx-rate 45 --tx-type mixed --tx-schedule wave --seed 44`: cleared `21` leftover mempool txs; `t=0.3 s` started cleanly at `0.15 KB`; emitted `2,015` txs (`330` chained, `0` errors), mined `20` Poisson blocks (`Avg Weight: 222,413.4 WU`, `Max: 640,042 WU`), captured `95` snapshot rows (peak `40.28 KB`), `120` `block_events`, and `12,210` `tx_events` (`0` gaps). `run-timeseries` confirmed smooth wave `tx_rate_s` (`10.0–57.5 tx/s` without block-boundary dropouts) and true P2P `INV` trickle (`hashtx` $p_{50} = 2,423.69\text{ ms}$, `WAN` $p_{95} = 123.13\text{ ms}$).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

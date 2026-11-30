@@ -249,8 +249,16 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=Non
         if s.get("ts_ns") is not None and s.get("node_id")
     ]
 
-    cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
-    cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
+    upsert_sql = """
+    INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT({id_col}, node_id, run_id) DO UPDATE SET
+        t_ns = excluded.t_ns,
+        seq = excluded.seq,
+        gap = excluded.gap
+    WHERE excluded.t_ns < {table}.t_ns
+    """
+    cur.executemany(upsert_sql.format(table="block_events", id_col="block_id"), block_rows)
+    cur.executemany(upsert_sql.format(table="tx_events", id_col="tx_id"), tx_rows)
     cur.executemany("INSERT OR REPLACE INTO block_stats VALUES (?, ?, ?, ?, ?, ?, ?)", stats_rows)
     if origin_rows:
         cur.executemany("INSERT OR REPLACE INTO block_origins VALUES (?, ?, ?)", origin_rows)
