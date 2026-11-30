@@ -122,23 +122,30 @@ def start_probes(active):
     for name, node in active.items():
         out_path = f"/home/ubuntu/{name}_probe.jsonl"
         if name == "node1":
-            run_cmd(["bash", "-lc", f"pkill -f '^python3 .*/deploy/probe\\.py' 2>/dev/null || true; : > {out_path}"])
+            run_cmd(["bash", "-lc", f"pkill -f '^[^ ]*python[^ ]* .*/deploy/probe\\.py' 2>/dev/null || true; : > {out_path}"])
             local_proc = subprocess.Popen(
                 [sys.executable, PROBE_PATH, name, out_path],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         else:
+            py_cmd = "/home/ubuntu/btq-core/.venv/bin/python"
             cmd = (
-                f"pkill -f '^python3 .*/deploy/probe\\.py' 2>/dev/null || true; "
+                f"pkill -f '^[^ ]*python[^ ]* .*/deploy/probe\\.py' 2>/dev/null || true; "
                 f": > {shlex.quote(out_path)}; "
-                f"nohup python3 {shlex.quote(PROBE_PATH)} {shlex.quote(name)} {shlex.quote(out_path)} "
+                f"PY={py_cmd}; [ -x \"$PY\" ] || PY=python3; "
+                f"nohup \"$PY\" {shlex.quote(PROBE_PATH)} {shlex.quote(name)} {shlex.quote(out_path)} "
                 f"> /dev/null 2>&1 < /dev/null & echo $!"
             )
             remote_pids[name] = int(run_node(name, node, cmd))
     time.sleep(0.6)
     if local_proc and local_proc.poll() is not None:
         raise RuntimeError("local probe.py on node1 exited prematurely")
+    for name, pid in remote_pids.items():
+        try:
+            run_node(name, active[name], f"kill -0 {pid}")
+        except RuntimeError as exc:
+            raise RuntimeError(f"remote probe.py on {name} (pid={pid}) exited prematurely: {exc}")
     return local_proc, remote_pids
 
 
@@ -313,7 +320,7 @@ def mine_compete(active, blocks, seed, mean_interval, address):
         t.start()
 
     print(
-        f"Competing 4-node race started (target={blocks} blocks, combined mean={mean_interval}s, "
+        f"Competing {len(active)}-node race started (target={blocks} blocks, combined mean={mean_interval}s, "
         f"per-node rate={rate_per_node:.3f}/s)...",
         flush=True,
     )

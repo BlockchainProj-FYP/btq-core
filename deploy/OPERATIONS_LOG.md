@@ -375,6 +375,15 @@ private configuration out of Git.
   - `deploy/mesh_check.py` returned `PASS` across `node1`–`node6` (`height=883`, `hash=1a3f5f7f6cdb389c7d785d951af288a67e9bc69e35ea2a512a2551281d236c34`, `unique_peers=5`, `source_tree=b6d4887fc3d7`, `BTQ Core version v0.6.0`).
   - `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`208ms`), and `sudo systemctl restart btq-dashboard.service` succeeded; `/api/cluster/status?fresh=1` returned `pass=true` (`6` nodes, `leap=Normal`, `clk <= 0.0382 ms`), `/api/cluster/peers?fresh=1` reported `30/30` connected directed links, and `POST /api/rpc` on `node5` and `node6` returned `883`.
 
+---
+
+### Checkpoint: 6-Node Remote ZMQ Probe Fix & `E1_k6_stress_s11` Telemetry Run
+- **Problem / Diagnosis:** During the first 6-node run (`E1_k6_stress_s7`), `node5` and `node6` produced empty probe files (`0` ZMQ records) because `deploy/run_telemetry.py` launched remote `probe.py` via system `python3` without `python3-zmq` installed globally, and an intermediate `pkill -f '[d]eploy/probe\.py'` fix matched `PROBE_PATH` later on the same SSH `bash -c` line, causing `exit 255`.
+- **Changes Made:** Installed `python3-zmq` via `apt` on `node5` and `node6`, updated `deploy/run_telemetry.py` `start_probes()` to prefer `/home/ubuntu/btq-core/.venv/bin/python`, anchored cleanup to `^[^ ]*python[^ ]* .*/deploy/probe\.py`, and added post-launch `kill -0 <pid>` liveness checks plus dynamic `{len(active)}-node` race logging.
+- **Verification:**
+  - `python3 -m py_compile deploy/run_telemetry.py` exited `0`.
+  - `.venv/bin/python deploy/run_telemetry.py E1_k6_stress_s11 --compete --blocks 30 --seed 11 --mean-interval 0.7 --tx-rate 40 --tx-type mixed --clock-gate-ms 2.5`: passed pre/post `chronyc` across `node1`–`node6` (`sys <= 0.0113 ms`, `Normal`); emitted `1,001` txs (`200` chained, `0` errors; `fee_sat_vb` `min=1.52`, `p50=11.76`, `max=74.86`); mined `31` blocks (`28` accepted across `node1`–`node6`, `3` stale `valid-fork` blocks on `node3`, `node4`, `node5` = `9.68%` stale rate); ingested `168` `block_events` (`28 × 6`), `10,945` `tx_events` (`0` gaps, `hashtx` $p_{50} = 50.947\text{ ms}$), and `31` `block_stats` (`Avg Tx: 37.87`, `Avg Size: 9,434.1 B`, `Avg Weight: 85,880.9 WU`, `Max Weight: 651,091 WU`); `run-replay` confirmed `31.2722 BTQ` moved across `1,069` txs and all `30` directed node pairs.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

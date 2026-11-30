@@ -6,13 +6,13 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Funded `node5` and `node6` role wallets (`retail_modern`, `exchange_hot`, `legacy_svc`) with `260` classical (`mixed`, non-`p2mr`) calibrated UTXOs (`30.536 BTQ` from `node1/miner`, plus `4` `bech32m` top-ups on `node1/retail_modern`) and confirmed across the 6-node mesh.
+**Completed task:** Fixed `run_telemetry.py` remote ZMQ probe launch (`.venv/bin/python` + non-self-matching `pkill -f '^[^ ]*python[^ ]* .*/deploy/probe\.py'` + liveness check), installed global `python3-zmq` on `node5`/`node6`, and executed the first full 6-node (`K_6`) competing congestion telemetry run **`E1_k6_stress_s11`**.
 
-**Evidence:** `.venv/bin/python deploy/tx_workload.py setup --addr-type mixed` funded `node5/retail_modern` (`80` UTXOs, `1.094 BTQ`), `node5/exchange_hot` (`70` UTXOs, `26.520 BTQ`), `node6/retail_modern` (`80` UTXOs, `1.200 BTQ`), and `node6/legacy_svc` (`30` UTXOs, `1.700 BTQ`) in block `3109b2338f8f0e9f3da3e7ef75a04c01b2b982314910c313e0fed906bd5a8910`; `deploy/mesh_check.py` returned `PASS` across `node1`–`node6` at `height=884`.
+**Evidence:** `E1_k6_stress_s11` (`--compete --blocks 30 --seed 11 --mean-interval 0.7 --tx-rate 40 --tx-type mixed`): passed pre/post `chronyc` (`sys <= 0.0113 ms`, `disp <= 0.3622 ms`, `Normal`); emitted `1,001` txs (`200` chained, **`0` errors**; `fee_sat_vb` `1.52–74.86`, `p50=11.76`); mined `31` blocks (`28` won across all 6 nodes + **`3` stale `valid-fork` blocks = `9.68%`**, one each on `node3`, `node4`, `node5`); ingested `168` block ZMQ events (`28 × 6`) and `10,945` tx ZMQ events (`0` gaps); `Avg Tx: 37.87`, `Avg Size: 9,434.1 B`, `Avg Weight: 85,880.9 WU` (`Max: 651,091 WU`); `cluster_inspect.py run-replay` showed `31.2722 BTQ` moved across `1,069` confirmed txs and all `30` directed node pairs.
 
-**Scope of this result:** All 6 nodes (`node1`–`node6`) now hold role-matched classical UTXOs ready for `E1` 6-node competition & congestion runs; `node5`/`node6` have `0` `p2mr` UTXOs as requested.
+**Scope of this result:** Full 6-node telemetry, ZMQ probes across all 3 tenancies, competing mining, and 6-node money-flow replay are verified end-to-end under classical (`mixed`) `40 tx/s` congestion.
 
-**Next task:** Run 6-node Condition E1 (`mixed`) benchmark suites (`node1`–`node6`), and fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) when ready for Condition E2.
+**Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) when ready for Condition E2 (`Dilithium5` / ML-DSA-87) and run matched 6-node `E1` vs `E2` benchmarks.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4` times out, which is non-blocking because `node3`/`node4` outbound connections maintain the full mesh; the planning-draft RPC password item was closed per operator.
 
@@ -55,6 +55,7 @@ Do not include credentials, private keys, wallet data, or raw node config.
 | Block tx byte-size column (`TxFlowTable.jsx`) | Added rightmost `Size` (`B`) column to `TxFlowTable` across Mining, Blocks, and Run Visualizer block views. | `oxlint` `0` errors, `vite build` (`209ms`), `btq-dashboard.service` restarted, `/api/blocks/height/857` verified (`169 B` / `339 B`). |
 | 6-node ($K_6$) expansion (`node5` & `node6`) | Provisioned `node5`/`node6` (`v0.6.0`, `chrony` `169.254.169.254`, `TCP 19444`, `btqd.service`), updated `addressing.yaml`/`deploy/`/`Frontend` for 6 nodes across 3 tenancies, and verified mesh + dashboard. | `mesh_check.py` `PASS` (`node1`–`node6` at `height=883`, `unique_peers=5` each); dashboard `/api/cluster/status` `6/6 PASS`, `/api/cluster/peers` `30/30` edges. |
 | Node 5 & 6 classical (`mixed`) funding | Funded `node5` (`retail_modern` 80, `exchange_hot` 70) and `node6` (`retail_modern` 80, `legacy_svc` 30) via `tx_workload.py setup --addr-type mixed` (no `p2mr`). | Confirmed in block `3109b233...` (`height=884`, `30.536 BTQ` across `node5`/`node6`); `mesh_check.py` `PASS` across `node1`–`node6`. |
+| First 6-node competing telemetry (`E1_k6_stress_s11`) | Fixed remote `probe.py` launch in `run_telemetry.py` + `python3-zmq` on `node5`/`node6` and ran `30`-block `40 tx/s` 6-node race (`--compete`, `mean=0.7s`). | `31` blocks (`28` won + `3` stale `valid-fork` = `9.68%`), `1,001` txs (`0` errs), `168` block & `10,945` tx ZMQ events (`0` gaps), `30/30` money-flow edges (`31.2722 BTQ`). |
 
 ## Update after the next task
 
