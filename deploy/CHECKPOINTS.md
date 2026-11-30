@@ -6,11 +6,11 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Created P2MR (`qcrt1z...`) test address on `node3/retail_modern`, diagnosed and fixed `Invalid toAddress` whitespace rejection and the `0 out` display bug in Transaction Studio (`server.js` + `TxStudio.jsx`), and added a clear fallback indicator when spending classical inputs into a P2MR output without funded P2MR UTXOs yet.
+**Completed task:** Added a rightmost `Size` (bytes `B`) column to `TxFlowTable.jsx` so every transaction inside a clicked block on the Mining, Blocks, and Run Visualizer pages displays its serialized byte size (`tx.size B`).
 
-**Evidence:** `getnewdilithiumaddress` succeeded on `node3/retail_modern` (`qcrt1z2u2h4ml8zhkehkagjpn0kmjmxst4w3ylggf5zxr2q0kz0py2rq5sn9jjwq`); `node --check server.js`, `oxlint` (`0` errors), `vite build` (`203ms`), and `POST /api/testbed/tx/create` dry-run with whitespace-padded `toAddress` succeeded (`size=246 B`, `vsize=144 vB`, `weight=2301 WU`, `outputs=2`). Confirmed `tx_workload.py status` shows `0` funded `p2mr` UTXOs across `node1`–`node4` and `src/consensus/consensus.h` defines `WITNESS_SCALE_FACTOR = 16`.
+**Evidence:** `oxlint` (`0` errors), `vite build` (`209ms`), `sudo systemctl restart btq-dashboard.service`, and `GET /api/blocks/height/857` verified (`tx0_size=169`, `tx1_size=339`).
 
-**Scope of this result:** Transaction Studio cleanly accepts pasted P2MR addresses, displays true input script types and output counts, and flags when a preview only tests a P2MR output rather than a Dilithium5-signed P2MR spend.
+**Scope of this result:** Inspecting any block across `Mining`, `Blocks`, or `Run Visualizer` immediately reveals per-transaction byte sizes right alongside script types (`bech32`, `bech32m`, `p2mr`, etc.) without needing to expand individual transactions.
 
 **Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) and run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites on `v0.6.0`.
 
@@ -52,6 +52,7 @@ Do not include credentials, private keys, wallet data, or raw node config.
 | High-throughput tx congestion (`E1_congestion_clean`) | Upgraded `tx_workload.py` to 4 parallel persistent HTTP JSON-RPC emitters + same-node unconfirmed change recycling (`ancestor_depth < 12`). | `E1_congestion_clean` (`40 tx/s`): `553` txs (`123` chained, `0` errors), `Avg Tx: 77.62`, `Avg Weight: 180,571.5 WU` (`Max: 597,835 WU`), WAN $p_{50} = 39.55\text{ ms}$, `0` gaps. |
 | Run Visualizer & Money-Flow Explorer | Added `runs.meta_json` persistence (`aggregate.py`/`run_telemetry.py`), `cluster_inspect.py run-replay`, `/api/experiments/runs/:runId/replay`, `MoneyFlowSvg`, and interactive block/tx replay in `Analytics.jsx`. | Verified `run-replay` + dashboard endpoints on `E1_compete_smoke` (`25` blocks, `3` stale `valid-fork`, `5.2362` BTQ moved) and `E1_congestion_clean` (`8` blocks, `613` txs, `16.4977` BTQ moved, `12` edges); `oxlint` `0` errors, `vite build` ok. |
 | Transaction Studio P2MR `toAddress` trim & input fallback notice | Trimmed `toAddress` in `server.js`/`TxStudio.jsx`, fixed `Object.keys(result.outputs)` count (`0 out` bug), and added fallback warning when spending classical inputs into a P2MR output. | Created `p2mr` addr on `node3/retail_modern`; dry-run with whitespace-padded `toAddress` returned `246 B / 144 vB / 2301 WU`; `oxlint` `0` errors, `vite build` ok. |
+| Block tx byte-size column (`TxFlowTable.jsx`) | Added rightmost `Size` (`B`) column to `TxFlowTable` across Mining, Blocks, and Run Visualizer block views. | `oxlint` `0` errors, `vite build` (`209ms`), `btq-dashboard.service` restarted, `/api/blocks/height/857` verified (`169 B` / `339 B`). |
 
 ## Update after the next task
 
