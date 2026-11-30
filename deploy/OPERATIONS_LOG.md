@@ -351,6 +351,17 @@ private configuration out of Git.
   - `.venv/bin/python deploy/cluster_inspect.py run-replay E1_congestion_clean` returned `8` blocks (`#849–#856`), `16.4977` BTQ transferred (`613` non-coinbase txs, `0.016833` BTQ fees, `40.0168` BTQ coinbase, `12` cross-node transfer edges).
   - `node --check /home/ubuntu/Frontend/btq-dashboard/server/server.js`, `npm run lint` (`0` errors), and `npm run build` (`212ms`) passed; `sudo systemctl restart btq-dashboard.service` succeeded and `curl` verified HTTP `200` on both `/api/experiments/runs/E1_compete_smoke/replay` and `/api/experiments/runs/E1_congestion_clean/replay`.
 
+---
+
+### Checkpoint: Transaction Studio P2MR Address Fix & Size Behavior Diagnosis
+- **Problem / Goal:** Pasting a newly created `node3` P2MR address (`qcrt1z2u2h4ml8zhkehkagjpn0kmjmxst4w3ylggf5zxr2q0kz0py2rq5sn9jjwq`) into Transaction Studio produced `Invalid toAddress`; in addition, previewing `Output Script = p2mr` reported only `246 B` (`144 vB`, `2301 WU`) and displayed `1 in -> 0 out` instead of thousands of bytes of Dilithium5 witness data.
+- **Root Cause:**
+  1. `server.js` validated `toAddress` against `/^[A-Za-z0-9]+$/` without `.trim()`, rejecting leading/trailing copied whitespace, and `TxStudio.jsx` did not trim before sending.
+  2. `TxStudio.jsx` computed output count via `result.outputs?.length` even though `tx_workload.py` returns `outputs` as a `{address: amount}` object (`0 out`).
+  3. `tx_workload.py status` confirmed `0` funded `p2mr` UTXOs exist across `node1`–`node4` (`send_custom_tx` fell back to spending a classical `bech32` UTXO of `node1/retail_modern`), so only the 34-byte P2MR `scriptPubKey` (`OP_2` witness v2 + 32-byte Merkle root) was added to the output; Dilithium5 witnesses only appear when spending a funded P2MR UTXO. Weight displays `2260–2301 WU` for `~142–144 vB` because `src/consensus/consensus.h` sets `WITNESS_SCALE_FACTOR = 16`.
+- **Changes Made:** Trimmed `toAddress` in `btq-dashboard/server/server.js` and `TxStudio.jsx`, fixed `Object.keys(result.outputs)` counting, displayed actual input script kinds on the preview badge, and added a warning banner when a `p2mr` dry-run/broadcast spends classical inputs.
+- **Verification:** `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`203ms`), `sudo systemctl restart btq-dashboard.service`, and `POST /api/testbed/tx/create` dry-run with whitespace-padded `qcrt1z...` `toAddress` succeeded (`size=246`, `vsize=144`, `weight=2301`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
