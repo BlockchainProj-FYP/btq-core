@@ -6,13 +6,13 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Onboarded `node5` (`139.185.54.59`, `instance-drp`) and `node6` (`139.185.60.229`, `instance-drp2`, `DRP` Dubai tenancy) into a full 6-node ($K_6$) mesh running `BTQ Core version v0.6.0` (`source_tree=b6d4887fc3d7`), updated `deploy/` scripts and `Frontend` dashboard/SVGs for 6 nodes across 3 tenancies (`hussain`, `abyaan`, `drp`), and verified live parity.
+**Completed task:** Funded `node5` and `node6` role wallets (`retail_modern`, `exchange_hot`, `legacy_svc`) with `260` classical (`mixed`, non-`p2mr`) calibrated UTXOs (`30.536 BTQ` from `node1/miner`, plus `4` `bech32m` top-ups on `node1/retail_modern`) and confirmed across the 6-node mesh.
 
-**Evidence:** Both `node5` and `node6` built from `BlockchainProj-FYP/btq-core` `master`, locked to OCI NTP `169.254.169.254` (`RMS <= 0.038 ms`), opened/saved `TCP 19444` rules across `node1`–`node6`, and synced to `height=883`; `deploy/mesh_check.py` returned `PASS` (`unique_peers=5` on all 6 nodes); `btq-dashboard.service` restarted with `/api/cluster/status` (`pass=true`, 6 nodes), `/api/cluster/peers` (`30/30` connected edges), and `POST /api/rpc` on `node5`/`node6` returning `883`.
+**Evidence:** `.venv/bin/python deploy/tx_workload.py setup --addr-type mixed` funded `node5/retail_modern` (`80` UTXOs, `1.094 BTQ`), `node5/exchange_hot` (`70` UTXOs, `26.520 BTQ`), `node6/retail_modern` (`80` UTXOs, `1.200 BTQ`), and `node6/legacy_svc` (`30` UTXOs, `1.700 BTQ`) in block `3109b2338f8f0e9f3da3e7ef75a04c01b2b982314910c313e0fed906bd5a8910`; `deploy/mesh_check.py` returned `PASS` across `node1`–`node6` at `height=884`.
 
-**Scope of this result:** All 6 VMs across 3 OCI tenancies (`hussain` Dubai-A, `abyaan` Mumbai, `drp` Dubai-B) form an active full-mesh $K_6$ testbed ready for multi-region `E1` (`mixed`) vs. `E2` (`p2mr`) experiments.
+**Scope of this result:** All 6 nodes (`node1`–`node6`) now hold role-matched classical UTXOs ready for `E1` 6-node competition & congestion runs; `node5`/`node6` have `0` `p2mr` UTXOs as requested.
 
-**Next task:** Fund role/P2MR UTXOs across the 6-node mesh (`tx_workload.py setup --addr-type mixed` and `--addr-type p2mr`) and run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites on `v0.6.0`.
+**Next task:** Run 6-node Condition E1 (`mixed`) benchmark suites (`node1`–`node6`), and fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) when ready for Condition E2.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4` times out, which is non-blocking because `node3`/`node4` outbound connections maintain the full mesh; the planning-draft RPC password item was closed per operator.
 
@@ -54,6 +54,7 @@ Do not include credentials, private keys, wallet data, or raw node config.
 | Transaction Studio P2MR `toAddress` trim & input fallback notice | Trimmed `toAddress` in `server.js`/`TxStudio.jsx`, fixed `Object.keys(result.outputs)` count (`0 out` bug), and added fallback warning when spending classical inputs into a P2MR output. | Created `p2mr` addr on `node3/retail_modern`; dry-run with whitespace-padded `toAddress` returned `246 B / 144 vB / 2301 WU`; `oxlint` `0` errors, `vite build` ok. |
 | Block tx byte-size column (`TxFlowTable.jsx`) | Added rightmost `Size` (`B`) column to `TxFlowTable` across Mining, Blocks, and Run Visualizer block views. | `oxlint` `0` errors, `vite build` (`209ms`), `btq-dashboard.service` restarted, `/api/blocks/height/857` verified (`169 B` / `339 B`). |
 | 6-node ($K_6$) expansion (`node5` & `node6`) | Provisioned `node5`/`node6` (`v0.6.0`, `chrony` `169.254.169.254`, `TCP 19444`, `btqd.service`), updated `addressing.yaml`/`deploy/`/`Frontend` for 6 nodes across 3 tenancies, and verified mesh + dashboard. | `mesh_check.py` `PASS` (`node1`–`node6` at `height=883`, `unique_peers=5` each); dashboard `/api/cluster/status` `6/6 PASS`, `/api/cluster/peers` `30/30` edges. |
+| Node 5 & 6 classical (`mixed`) funding | Funded `node5` (`retail_modern` 80, `exchange_hot` 70) and `node6` (`retail_modern` 80, `legacy_svc` 30) via `tx_workload.py setup --addr-type mixed` (no `p2mr`). | Confirmed in block `3109b233...` (`height=884`, `30.536 BTQ` across `node5`/`node6`); `mesh_check.py` `PASS` across `node1`–`node6`. |
 
 ## Update after the next task
 
