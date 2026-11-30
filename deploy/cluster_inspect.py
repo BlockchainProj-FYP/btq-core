@@ -702,9 +702,14 @@ def cmd_run_timeseries(run_id):
             "mempool_minfee": m_fee, "peers": peers, "avg_ping_ms": ping, "chrony_offset_ms": chk,
         })
 
+    seen_snap_nodes = {nid for _, nid, *_ in snaps}
+    min_snap_quorum = min(len(seen_snap_nodes), max(2, len(seen_snap_nodes) // 2)) if seen_snap_nodes else 1
+
     snapshot_series = []
     for g in snap_groups:
         rows = g["rows"]
+        if len(rows) < min_snap_quorum:
+            continue
         txs_vals = [r["mempool_txs"] for r in rows if r["mempool_txs"] is not None]
         kb_vals = [r["mempool_bytes"] / 1000.0 for r in rows if r["mempool_bytes"] is not None]
         chk_vals = [abs(r["chrony_offset_ms"]) for r in rows if r["chrony_offset_ms"] is not None]

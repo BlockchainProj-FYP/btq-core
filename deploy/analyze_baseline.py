@@ -407,11 +407,22 @@ def build_report(run_id="E0_baseline", origin_override=None):
     ).fetchone()[0]
     run_meta = None
     if table_exists(cur, "runs"):
-        r = cur.execute(
-            "SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        if r:
-            run_meta = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3]}
+        cols = {c[1] for c in cur.execute("PRAGMA table_info(runs)").fetchall()}
+        if "meta_json" in cols:
+            r = cur.execute(
+                "SELECT origin_node, seed, mean_interval_s, git_revision, meta_json FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if r:
+                run_meta = {
+                    "origin_node": r[0], "seed": r[1], "mean_interval_s": r[2],
+                    "git_revision": r[3], "extra": json.loads(r[4]) if r[4] else None,
+                }
+        else:
+            r = cur.execute(
+                "SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if r:
+                run_meta = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3], "extra": None}
     conn.close()
 
     if not rows:
@@ -530,6 +541,24 @@ def analyze(run_id="E0_baseline", origin_override=None, as_json=False):
             print(f"  p95 Delay   : {s['p95_ms']:.3f} ms")
             print(f"  p99 Delay   : {s['p99_ms']:.3f} ms")
             print(f"  Max Delay   : {s['max_ms']:.3f} ms")
+
+    meta_extra = (report.get("meta") or {}).get("extra") or {}
+    sign_s = (meta_extra.get("tx_summary") or {}).get("sign_ms")
+    bench_v = meta_extra.get("bench_verify")
+    if sign_s or bench_v:
+        print("\n--- Crypto Signing & Block Verification ([bench]) ---")
+        if sign_s:
+            print(
+                f"  Wallet Sign ({sign_s.get('mode', 'live')}): n={sign_s['n']} txs ({sign_s.get('total_inputs')} ins) | "
+                f"p50={sign_s['p50_ms']:.3f} ms | p95={sign_s['p95_ms']:.3f} ms | "
+                f"mean/tx={sign_s['mean_per_tx_ms']:.3f} ms | mean/in={sign_s.get('mean_per_txin_ms') or 0:.3f} ms"
+            )
+        if bench_v:
+            print(
+                f"  Block Verify ([bench]): {bench_v.get('block_connects', 0)} block connects ({bench_v.get('total_txins', 0)} txins) | "
+                f"verify p50={bench_v.get('verify_p50_ms')} ms (mean {bench_v.get('verify_ms_per_txin')} ms/txin) | "
+                f"connect p50={bench_v.get('connect_p50_ms')} ms (p95={bench_v.get('connect_p95_ms')} ms)"
+            )
 
     print("\n=======================================================\n")
 

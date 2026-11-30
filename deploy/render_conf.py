@@ -52,6 +52,7 @@ def render(node_name, inventory, rpc_user, rpc_password):
         "rpcbind=127.0.0.1", "rpcallowip=127.0.0.1",
         f"rpcuser={rpc_user}", f"rpcpassword={rpc_password}", "",
         "txindex=1", "fallbackfee=0.0001", "logtimemicros=1", "debug=bench",
+        "blockmaxweight=3996000",
         "zmqpubhashblock=tcp://127.0.0.1:28332",
         "zmqpubhashtx=tcp://127.0.0.1:28333",
         "zmqpubrawblock=tcp://127.0.0.1:28334",

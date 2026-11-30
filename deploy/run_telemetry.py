@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import random
@@ -293,6 +294,77 @@ class SnapshotSampler:
         return self.rows
 
 
+BENCH_PARSE_SCRIPT = r"""
+import json, os, re, sys
+start_utc, end_utc = sys.argv[1], sys.argv[2]
+path = os.path.expanduser("~/.btq/regtest/debug.log")
+re_ver = re.compile(r"^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\s+\[bench\]\s+-\s+Verify\s+(\d+)\s+txins:\s+([\d.]+)ms\s+\(([\d.]+)ms/txin\)")
+re_con = re.compile(r"^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\s+\[bench\]\s+-\s+Connect block:\s+([\d.]+)ms")
+ver_txins, ver_ms, con_ms = [], [], []
+if os.path.exists(path):
+    with open(path, "r", errors="replace") as f:
+        lines = f.readlines()[-12000:]
+    for ln in lines:
+        mv = re_ver.match(ln)
+        if mv and start_utc <= mv.group(1) <= end_utc:
+            n_in = int(mv.group(2))
+            if n_in > 0:
+                ver_txins.append(n_in)
+                ver_ms.append(float(mv.group(3)))
+            continue
+        mc = re_con.match(ln)
+        if mc and start_utc <= mc.group(1) <= end_utc:
+            con_ms.append(float(mc.group(2)))
+print(json.dumps({"ver_txins": ver_txins, "ver_ms": ver_ms, "con_ms": con_ms}))
+"""
+
+
+def collect_bench_verify(active, start_utc, end_utc):
+    if not start_utc or not end_utc:
+        return None
+    all_txins, all_ver_ms, all_con_ms = [], [], []
+
+    def fetch_one(pair):
+        name, node = pair
+        try:
+            cmd = f"python3 -c {shlex.quote(BENCH_PARSE_SCRIPT)} {shlex.quote(start_utc)} {shlex.quote(end_utc)}"
+            return json.loads(run_node(name, node, cmd, timeout=10))
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
+        for res in pool.map(fetch_one, active.items()):
+            if res:
+                all_txins.extend(res.get("ver_txins") or [])
+                all_ver_ms.extend(res.get("ver_ms") or [])
+                all_con_ms.extend(res.get("con_ms") or [])
+
+    if not all_con_ms and not all_ver_ms:
+        return None
+
+    def pct(vals, p):
+        if not vals:
+            return None
+        s = sorted(vals)
+        return round(s[min(len(s) - 1, int(p * (len(s) - 1)))], 3)
+
+    tot_in = sum(all_txins)
+    tot_ver = sum(all_ver_ms)
+    return {
+        "block_connects": len(all_con_ms),
+        "verify_samples": len(all_ver_ms),
+        "total_txins": tot_in,
+        "verify_p50_ms": pct(all_ver_ms, 0.50),
+        "verify_p95_ms": pct(all_ver_ms, 0.95),
+        "verify_max_ms": round(max(all_ver_ms), 3) if all_ver_ms else None,
+        "verify_ms_per_txin": round(tot_ver / tot_in, 4) if tot_in else None,
+        "connect_p50_ms": pct(all_con_ms, 0.50),
+        "connect_p95_ms": pct(all_con_ms, 0.95),
+        "connect_max_ms": round(max(all_con_ms), 3) if all_con_ms else None,
+        "connect_mean_ms": round(sum(all_con_ms) / len(all_con_ms), 3) if all_con_ms else None,
+    }
+
+
 def collect_fork_report(active, start_height, block_origins, mined_records):
     end_height = int(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getblockcount"))
     canonical = {}
@@ -489,6 +561,7 @@ def main():
     parser.add_argument("--tx-rate", type=float, default=0.0, help="Mean transactions/sec across all nodes (0=empty)")
     parser.add_argument("--tx-type", choices=ALL_ADDR_TYPES, default="mixed", help="Transaction address profile")
     parser.add_argument("--tx-schedule", choices=("steady", "wave"), default="steady", help="Tx load profile across run time")
+    parser.add_argument("--presign", action="store_true", help="Pre-sign txs from confirmed UTXOs before t=0 for high-rate sendrawtransaction injection")
     parser.add_argument("--clock-gate-ms", type=float, default=2.5, help="Max clock offset/dispersion in ms")
     parser.add_argument("--address", default=DEFAULT_ADDR, help="Regtest mining address (defaults to per-node miner wallets)")
     args = parser.parse_args()
@@ -519,7 +592,7 @@ def main():
     if args.tx_rate > 0:
         tx_gen = TxGenerator(
             active, args.tx_rate, addr_type=args.tx_type, seed=args.seed + 2000,
-            schedule=args.tx_schedule, duration_s=expected_s,
+            schedule=args.tx_schedule, duration_s=expected_s, presign=args.presign,
         )
 
     sampler = SnapshotSampler(active, interval_s=sample_interval_s)
@@ -528,9 +601,12 @@ def main():
     fork_rows = []
     tx_summary = None
     snapshot_rows = []
+    run_start_utc = None
+    run_end_utc = None
     try:
         if tx_gen:
             tx_gen.start()
+        run_start_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         sampler.start()
         if args.compete:
             block_origins, fork_rows = mine_compete(
@@ -541,6 +617,7 @@ def main():
                 eff_origin, active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
             )
     finally:
+        run_end_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         if tx_gen:
             tx_summary = tx_gen.stop()
             print(f"TxGenerator summary: {tx_summary}", flush=True)
@@ -548,6 +625,10 @@ def main():
         snapshot_rows = sampler.stop()
         print(f"Captured {len(snapshot_rows)} live node snapshots (every {sample_interval_s}s)", flush=True)
         stop_probes(active, local_proc, remote_pids)
+
+    bench_verify = collect_bench_verify(active, run_start_utc, run_end_utc)
+    if bench_verify:
+        print(f"Bench verify summary: {bench_verify}", flush=True)
 
     print("=== Post-flight checks ===", flush=True)
     clocks_after = check_clocks(active, args.clock_gate_ms)
@@ -590,10 +671,12 @@ def main():
             "tx_type": args.tx_type,
             "tx_rate": args.tx_rate,
             "tx_schedule": args.tx_schedule,
+            "presigned": bool(args.presign),
             "sample_interval_s": sample_interval_s,
             "compete": bool(args.compete),
             "clock_gate_ms": args.clock_gate_ms,
             "tx_summary": tx_summary,
+            "bench_verify": bench_verify,
         }
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as mf:
             json.dump(run_meta, mf)
