@@ -531,11 +531,14 @@ def send_custom_tx(from_node, from_wallet, to_node, to_wallet, to_address, addr_
 class TxGenerator:
     """Broadcasts realistic role-driven, heavy-tailed transactions across all active nodes."""
 
-    def __init__(self, nodes, tx_rate, addr_type="mixed", seed=7):
+    def __init__(self, nodes, tx_rate, addr_type="mixed", seed=7, schedule="steady", duration_s=None):
         self.nodes = nodes
         self.tx_rate = tx_rate
         self.addr_type = addr_type
         self.seed = seed
+        self.schedule = schedule or "steady"
+        self.duration_s = float(duration_s) if duration_s else None
+        self.start_mono = None
         self.rng = random.Random(seed)
         self.profile = load_profile()
         self.stop_event = threading.Event()
@@ -604,10 +607,11 @@ class TxGenerator:
             self.worker_locks[host] = threading.Lock()
 
         counts = {f"{h}/{r}": len(q) for (h, r), q in sorted(self.utxo_pools.items())}
-        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s, 4 parallel workers): pools={counts}", flush=True)
+        print(f"TxGenerator ready ({self.addr_type}, {self.tx_rate} tx/s, schedule={self.schedule}, {len(self.nodes)} workers): pools={counts}", flush=True)
         if sum(counts.values()) == 0:
             raise RuntimeError(f"No confirmed {self.addr_type} UTXOs; run tx_workload.py setup")
 
+        self.start_mono = time.monotonic()
         rw = self.profile["wallet_role_weights"]
         host_shares = {}
         for h in self.nodes:
@@ -688,6 +692,16 @@ class TxGenerator:
             last_sats = total_sats - sum(amounts_sats)
         amounts_sats.append(last_sats)
         return {addr: round(sats / 100_000_000, 8) for addr, sats in zip(chosen, amounts_sats)}
+
+    def _rate_multiplier(self, now_mono):
+        if self.schedule != "wave" or not self.duration_s or not self.start_mono:
+            return 1.0
+        frac = (now_mono - self.start_mono) / max(1.0, self.duration_s)
+        if frac < 0.20:
+            return 0.25
+        if frac < 0.75:
+            return 1.60
+        return 0.20
 
     def _run_host(self, host, host_rate, seed):
         rng = random.Random(seed)
@@ -784,7 +798,8 @@ class TxGenerator:
                     if len(self.error_samples) < 5:
                         self.error_samples.append(f"{host}/{role}: {exc}")
 
-            wait_s = rng.expovariate(host_rate)
+            mult = self._rate_multiplier(time.monotonic())
+            wait_s = rng.expovariate(max(0.05, host_rate * mult))
             if self.stop_event.wait(wait_s):
                 break
 

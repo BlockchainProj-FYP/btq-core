@@ -626,6 +626,206 @@ def cmd_run_replay(run_id):
     }))
 
 
+def _pct(vals, p):
+    if not vals:
+        return None
+    s = sorted(vals)
+    k = (len(s) - 1) * p
+    f = int(k)
+    c = min(f + 1, len(s) - 1)
+    val = s[f] if f == c else s[f] * (c - k) + s[c] * (k - f)
+    return round(val, 3)
+
+
+def cmd_run_timeseries(run_id):
+    if not DB_PATH.exists():
+        raise RuntimeError(f"Missing {DB_PATH}")
+    inv = active_nodes()
+    tenancy = {n: str(v.get("owner") or n).lower() for n, v in inv.items()}
+
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    def tbl_exists(name):
+        return cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+    meta_row = None
+    if tbl_exists("runs"):
+        cols = {r[1] for r in cur.execute("PRAGMA table_info(runs)").fetchall()}
+        if "meta_json" in cols:
+            r = cur.execute("SELECT origin_node, seed, mean_interval_s, git_revision, meta_json FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if r:
+                meta_row = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3], "extra": json.loads(r[4]) if r[4] else None}
+        else:
+            r = cur.execute("SELECT origin_node, seed, mean_interval_s, git_revision FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if r:
+                meta_row = {"origin_node": r[0], "seed": r[1], "mean_interval_s": r[2], "git_revision": r[3], "extra": None}
+
+    blk_events = cur.execute("SELECT block_id, node_id, t_ns FROM block_events WHERE run_id = ?", (run_id,)).fetchall()
+    tx_events = cur.execute("SELECT tx_id, node_id, t_ns FROM tx_events WHERE run_id = ?", (run_id,)).fetchall() if tbl_exists("tx_events") else []
+    origins = dict(cur.execute("SELECT block_id, origin_node FROM block_origins WHERE run_id = ?", (run_id,)).fetchall()) if tbl_exists("block_origins") else {}
+    stats = {}
+    if tbl_exists("block_stats"):
+        for bid, h, ntx, sz, wt in cur.execute("SELECT block_id, height, tx_count, size, weight FROM block_stats WHERE run_id = ?", (run_id,)).fetchall():
+            stats[bid] = {"height": h, "tx_count": ntx, "size": sz, "weight": wt}
+    forks = {}
+    if tbl_exists("fork_blocks"):
+        for bid, h, st, orig in cur.execute("SELECT block_id, height, status, origin_node FROM fork_blocks WHERE run_id = ?", (run_id,)).fetchall():
+            forks[bid] = {"height": h, "status": st, "origin_node": orig}
+    snaps = []
+    if tbl_exists("node_snapshots"):
+        snaps = cur.execute(
+            "SELECT ts_ns, node_id, height, mempool_txs, mempool_bytes, mempool_minfee, peers, avg_ping_ms, chrony_offset_ms "
+            "FROM node_snapshots WHERE run_id = ? ORDER BY ts_ns ASC",
+            (run_id,),
+        ).fetchall()
+    conn.close()
+
+    all_ts = [r[2] for r in blk_events] + [r[2] for r in tx_events] + [r[0] for r in snaps]
+    if not all_ts:
+        print(json.dumps({"run_id": run_id, "meta": meta_row, "duration_s": 0, "bucket_s": 5, "snapshots": [], "blocks": [], "buckets": []}))
+        return
+    t_min_ns = min(all_ts)
+    t_max_ns = max(all_ts)
+    duration_s = round(max(1.0, (t_max_ns - t_min_ns) / 1e9), 2)
+    bucket_s = max(2, int(round(duration_s / 30)))
+
+    # Group periodic snapshots polled in parallel within +/-1.2s
+    snap_groups = []
+    for ts_ns, nid, h, m_txs, m_bytes, m_fee, peers, ping, chk in snaps:
+        t_s = (ts_ns - t_min_ns) / 1e9
+        if not snap_groups or (t_s - snap_groups[-1]["_t_raw"]) > 1.25:
+            snap_groups.append({"_t_raw": t_s, "ts": [], "rows": []})
+        snap_groups[-1]["ts"].append(t_s)
+        snap_groups[-1]["rows"].append({
+            "node_id": nid, "height": h, "mempool_txs": m_txs, "mempool_bytes": m_bytes,
+            "mempool_minfee": m_fee, "peers": peers, "avg_ping_ms": ping, "chrony_offset_ms": chk,
+        })
+
+    snapshot_series = []
+    for g in snap_groups:
+        rows = g["rows"]
+        txs_vals = [r["mempool_txs"] for r in rows if r["mempool_txs"] is not None]
+        kb_vals = [r["mempool_bytes"] / 1000.0 for r in rows if r["mempool_bytes"] is not None]
+        chk_vals = [abs(r["chrony_offset_ms"]) for r in rows if r["chrony_offset_ms"] is not None]
+        ping_vals = [r["avg_ping_ms"] for r in rows if r["avg_ping_ms"] is not None]
+        peer_vals = [r["peers"] for r in rows if r["peers"] is not None]
+        snapshot_series.append({
+            "t_s": round(sum(g["ts"]) / len(g["ts"]), 2),
+            "avg_mempool_txs": round(sum(txs_vals) / len(txs_vals), 1) if txs_vals else 0,
+            "max_mempool_txs": max(txs_vals) if txs_vals else 0,
+            "avg_mempool_kb": round(sum(kb_vals) / len(kb_vals), 2) if kb_vals else 0,
+            "max_mempool_kb": round(max(kb_vals), 2) if kb_vals else 0,
+            "max_chrony_ms": round(max(chk_vals), 4) if chk_vals else None,
+            "avg_ping_ms": round(sum(ping_vals) / len(ping_vals), 2) if ping_vals else None,
+            "min_peers": min(peer_vals) if peer_vals else None,
+        })
+
+    # Per-block time series + WAN/LAN latencies
+    by_block = {}
+    for bid, nid, t_ns in blk_events:
+        by_block.setdefault(bid, {})[nid] = t_ns
+
+    meta_origin = meta_row.get("origin_node") if meta_row else None
+    if meta_origin in (None, "", "all"):
+        meta_origin = None
+
+    block_pts = []
+    all_bids = list(dict.fromkeys([*by_block.keys(), *forks.keys()]))
+    for bid in all_bids:
+        times = by_block.get(bid, {})
+        fk = forks.get(bid)
+        bs = stats.get(bid, {})
+        orig = (fk.get("origin_node") if fk else None) or origins.get(bid) or meta_origin
+        anchor_t = times.get(orig) if orig and orig in times else (min(times.values()) if times else None)
+        if anchor_t is None:
+            continue
+        t_s = round((anchor_t - t_min_ns) / 1e9, 2)
+        wan_d, lan_d = [], []
+        for nid, t_ns in times.items():
+            if orig and nid == orig:
+                continue
+            d_ms = (t_ns - anchor_t) / 1e6
+            if orig and nid in tenancy and orig in tenancy:
+                (lan_d if tenancy[nid] == tenancy[orig] else wan_d).append(d_ms)
+            else:
+                wan_d.append(d_ms)
+        block_pts.append({
+            "t_s": t_s,
+            "block_id": bid,
+            "height": bs.get("height") or (fk.get("height") if fk else None),
+            "origin_node": orig,
+            "status": fk["status"] if fk else "active",
+            "tx_count": bs.get("tx_count"),
+            "size": bs.get("size"),
+            "weight": bs.get("weight"),
+            "wan_d": wan_d,
+            "lan_d": lan_d,
+            "wan_p50_ms": _pct(wan_d, 0.50),
+            "wan_p95_ms": _pct(wan_d, 0.95),
+        })
+    block_pts.sort(key=lambda b: b["t_s"])
+
+    # Per-tx propagation series (MIN t_ns across nodes)
+    by_tx = {}
+    for tid, _nid, t_ns in tx_events:
+        by_tx.setdefault(tid, []).append(t_ns)
+
+    n_buckets = max(1, int(duration_s // bucket_s) + 1)
+    buckets = [
+        {"idx": i, "t_start_s": i * bucket_s, "t_end_s": (i + 1) * bucket_s, "t_mid_s": round((i + 0.5) * bucket_s, 1),
+         "txs_seen": 0, "blocks_won": 0, "blocks_stale": 0, "_weights": [], "_wan": [], "_lan": [], "_tx_lat": []}
+        for i in range(n_buckets)
+    ]
+
+    for b in block_pts:
+        idx = min(n_buckets - 1, max(0, int(b["t_s"] // bucket_s)))
+        bk = buckets[idx]
+        if b["status"] == "active":
+            bk["blocks_won"] += 1
+        else:
+            bk["blocks_stale"] += 1
+        if b["weight"] is not None:
+            bk["_weights"].append(b["weight"])
+        bk["_wan"].extend(b["wan_d"])
+        bk["_lan"].extend(b["lan_d"])
+
+    for _tid, t_list in by_tx.items():
+        t_min_tx = min(t_list)
+        t_s = (t_min_tx - t_min_ns) / 1e9
+        idx = min(n_buckets - 1, max(0, int(t_s // bucket_s)))
+        buckets[idx]["txs_seen"] += 1
+        for t_ns in t_list:
+            if t_ns != t_min_tx:
+                buckets[idx]["_tx_lat"].append((t_ns - t_min_tx) / 1e6)
+
+    buckets_out = []
+    for bk in buckets:
+        wts = bk.pop("_weights")
+        wan = bk.pop("_wan")
+        lan = bk.pop("_lan")
+        txl = bk.pop("_tx_lat")
+        bk["tx_rate_s"] = round(bk["txs_seen"] / bucket_s, 2)
+        bk["avg_weight"] = round(sum(wts) / len(wts), 1) if wts else None
+        bk["max_weight"] = max(wts) if wts else None
+        bk["wan_p50_ms"] = _pct(wan, 0.50)
+        bk["wan_p95_ms"] = _pct(wan, 0.95)
+        bk["lan_p50_ms"] = _pct(lan, 0.50)
+        bk["hashtx_p50_ms"] = _pct(txl, 0.50)
+        buckets_out.append(bk)
+
+    clean_blocks = [{k: v for k, v in b.items() if k not in ("wan_d", "lan_d")} for b in block_pts]
+    print(json.dumps({
+        "run_id": run_id,
+        "meta": meta_row,
+        "duration_s": duration_s,
+        "bucket_s": bucket_s,
+        "snapshots": snapshot_series,
+        "blocks": clean_blocks,
+        "buckets": buckets_out,
+    }))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -637,8 +837,10 @@ def main():
     sub.add_parser("wallet-map")
     p_rep = sub.add_parser("run-replay")
     p_rep.add_argument("run_id")
+    p_ts = sub.add_parser("run-timeseries")
+    p_ts.add_argument("run_id")
     p_mine = sub.add_parser("mine")
-    p_mine.add_argument("--node", default="node1", help="node1..4 or all")
+    p_mine.add_argument("--node", default="node1", help="node1..6 or all")
     p_mine.add_argument("--blocks", type=int, default=1)
     p_mine.add_argument("--seed", type=int, default=7)
     p_mine.add_argument("--address", default=DEFAULT_ADDR)
@@ -656,6 +858,8 @@ def main():
         cmd_wallet_map()
     elif args.cmd == "run-replay":
         cmd_run_replay(args.run_id)
+    elif args.cmd == "run-timeseries":
+        cmd_run_timeseries(args.run_id)
     elif args.cmd == "mine":
         cmd_mine(args.node, args.blocks, args.seed, args.address)
 

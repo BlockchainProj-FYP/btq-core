@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Orchestrate a gated, seeded 4-VM live ZMQ telemetry run."""
 
+from concurrent.futures import ThreadPoolExecutor
 import argparse
 import json
 from pathlib import Path
@@ -164,27 +165,132 @@ def stop_probes(active, local_proc, remote_pids):
             pass
 
 
-def mine_batch(origin, active, blocks, seed, mean_interval, address):
+def mine_batch(origin, active, blocks, seed, mean_interval, address, duration_s=None):
     interval_rng = random.Random(seed)
     miner_rng = random.Random(seed + 1000)
     node_names = list(active.keys())
     use_local_miners = not address or address == DEFAULT_ADDR
     miner_addrs = ensure_miner_addresses(active) if use_local_miners else {}
     block_origins = {}
-    print(f"Mining {blocks} blocks (origin={origin}, seed={seed}, mean={mean_interval}s)...", flush=True)
-    for idx in range(1, blocks + 1):
-        miner = miner_rng.choice(node_names) if origin == "all" else origin
-        payout = miner_addrs.get(miner, address) if use_local_miners else address
-        wallet_flag = "-rpcwallet=miner " if (use_local_miners or miner == "node1") else ""
-        mine_cmd = f"{CLI_PATH} -regtest {wallet_flag}generatetoaddress 1 {shlex.quote(payout)}"
-        block_hash = json.loads(run_node(miner, active[miner], mine_cmd))[0]
-        block_origins[block_hash] = miner
-        if idx % 10 == 0 or idx == blocks:
-            print(f"  [{idx:02d}/{blocks}] mined (last={miner})", flush=True)
-        if idx < blocks:
-            time.sleep(interval_rng.expovariate(1.0 / mean_interval))
+    if duration_s:
+        print(f"Mining for {duration_s:.0f}s (origin={origin}, seed={seed}, mean={mean_interval}s)...", flush=True)
+        deadline = time.monotonic() + duration_s
+        idx = 0
+        while time.monotonic() < deadline:
+            wait_s = interval_rng.expovariate(1.0 / mean_interval)
+            rem = deadline - time.monotonic()
+            if wait_s >= rem:
+                break
+            time.sleep(wait_s)
+            miner = miner_rng.choice(node_names) if origin == "all" else origin
+            payout = miner_addrs.get(miner, address) if use_local_miners else address
+            wallet_flag = "-rpcwallet=miner " if (use_local_miners or miner == "node1") else ""
+            mine_cmd = f"{CLI_PATH} -regtest {wallet_flag}generatetoaddress 1 {shlex.quote(payout)}"
+            block_hash = json.loads(run_node(miner, active[miner], mine_cmd))[0]
+            block_origins[block_hash] = miner
+            idx += 1
+            if idx % 10 == 0:
+                print(f"  [{idx:02d}] mined (last={miner})", flush=True)
+    else:
+        print(f"Mining {blocks} blocks (origin={origin}, seed={seed}, mean={mean_interval}s)...", flush=True)
+        for idx in range(1, blocks + 1):
+            miner = miner_rng.choice(node_names) if origin == "all" else origin
+            payout = miner_addrs.get(miner, address) if use_local_miners else address
+            wallet_flag = "-rpcwallet=miner " if (use_local_miners or miner == "node1") else ""
+            mine_cmd = f"{CLI_PATH} -regtest {wallet_flag}generatetoaddress 1 {shlex.quote(payout)}"
+            block_hash = json.loads(run_node(miner, active[miner], mine_cmd))[0]
+            block_origins[block_hash] = miner
+            if idx % 10 == 0 or idx == blocks:
+                print(f"  [{idx:02d}/{blocks}] mined (last={miner})", flush=True)
+            if idx < blocks:
+                time.sleep(interval_rng.expovariate(1.0 / mean_interval))
     time.sleep(1.0)
     return block_origins, []
+
+
+SNAP_REMOTE_SCRIPT = r"""
+import base64, http.client, json, os, re, subprocess, time, urllib.parse
+kv = {}
+with open(os.path.expanduser("~/.btq/btq.conf")) as f:
+    for line in f:
+        s = line.strip()
+        if s and not s.startswith(("#", ";", "[")) and "=" in s:
+            k, v = s.split("=", 1)
+            kv[k.strip()] = v.strip()
+port = int(kv.get("rpcport", 18443))
+auth = base64.b64encode(f"{kv['rpcuser']}:{kv['rpcpassword']}".encode()).decode()
+conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+def rpc(m):
+    conn.request("POST", "/", json.dumps({"jsonrpc": "1.0", "id": "s", "method": m, "params": []}),
+                 {"Content-Type": "application/json", "Authorization": f"Basic {auth}"})
+    r = json.loads(conn.getresponse().read())
+    return r["result"]
+chain = rpc("getblockchaininfo")
+mp = rpc("getmempoolinfo")
+peers = rpc("getpeerinfo")
+pings = [float(p["minping"]) * 1000.0 for p in peers if p.get("minping") is not None]
+chk = subprocess.check_output(["chronyc", "tracking"], text=True, timeout=3)
+m = re.search(r"^System time\s*:\s*([\d.]+) seconds\s+(fast|slow)", chk, re.M)
+off = float(m.group(1)) * 1000.0 * (1 if m.group(2) == "fast" else -1) if m else None
+print(json.dumps({
+    "ts_ns": time.time_ns(),
+    "height": chain.get("blocks"),
+    "mempool_txs": mp.get("size"),
+    "mempool_bytes": mp.get("bytes"),
+    "mempool_minfee": mp.get("mempoolminfee"),
+    "peers": len(peers),
+    "avg_ping_ms": round(sum(pings) / len(pings), 3) if pings else None,
+    "chrony_offset_ms": round(off, 4) if off is not None else None,
+}))
+"""
+
+
+class SnapshotSampler:
+    """Polls mempool, chain tip, ping, and chrony offset across all active nodes."""
+
+    def __init__(self, active, interval_s=3.0):
+        self.active = active
+        self.interval_s = max(1.5, float(interval_s))
+        self.stop_ev = threading.Event()
+        self.rows = []
+        self.thread = None
+
+    def _poll_one(self, name, node):
+        try:
+            cmd = f"python3 -c {shlex.quote(SNAP_REMOTE_SCRIPT)}"
+            out = run_node(name, node, cmd, timeout=8)
+            row = json.loads(out)
+            row["node_id"] = name
+            return row
+        except Exception:
+            return None
+
+    def _sample_once(self):
+        with ThreadPoolExecutor(max_workers=max(1, len(self.active))) as pool:
+            futs = [pool.submit(self._poll_one, n, nd) for n, nd in self.active.items()]
+            for fut in futs:
+                res = fut.result()
+                if res:
+                    self.rows.append(res)
+
+    def _loop(self):
+        while not self.stop_ev.is_set():
+            t0 = time.monotonic()
+            self._sample_once()
+            rem = self.interval_s - (time.monotonic() - t0)
+            if self.stop_ev.wait(max(0.2, rem)):
+                break
+        self._sample_once()
+
+    def start(self):
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stop_ev.set()
+        if self.thread:
+            self.thread.join(timeout=8)
+        return self.rows
 
 
 def collect_fork_report(active, start_height, block_origins, mined_records):
@@ -258,7 +364,7 @@ def collect_fork_report(active, start_height, block_origins, mined_records):
     return fork_rows
 
 
-def mine_compete(active, blocks, seed, mean_interval, address):
+def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
     use_local_miners = not address or address == DEFAULT_ADDR
     miner_addrs = ensure_miner_addresses(active) if use_local_miners else {n: address for n in active}
     start_height = int(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getblockcount"))
@@ -310,17 +416,22 @@ def mine_compete(active, blocks, seed, mean_interval, address):
                 records.append(rec)
                 block_origins[rec["hash"]] = rec["node"]
                 cnt = len(records)
-                if cnt % 10 == 0 or cnt == blocks:
-                    print(f"  [{cnt:02d}/{blocks}] mined (node={rec['node']} h={rec.get('height')})", flush=True)
-                if cnt >= blocks:
-                    done_ev.set()
+                if duration_s:
+                    if cnt % 10 == 0:
+                        print(f"  [{cnt:02d}] mined (node={rec['node']} h={rec.get('height')})", flush=True)
+                else:
+                    if cnt % 10 == 0 or cnt == blocks:
+                        print(f"  [{cnt:02d}/{blocks}] mined (node={rec['node']} h={rec.get('height')})", flush=True)
+                    if cnt >= blocks:
+                        done_ev.set()
 
     threads = [threading.Thread(target=reader, args=(n, p), daemon=True) for n, p in procs.items()]
     for t in threads:
         t.start()
 
+    target_desc = f"duration={duration_s:.0f}s" if duration_s else f"target={blocks} blocks"
     print(
-        f"Competing {len(active)}-node race started (target={blocks} blocks, combined mean={mean_interval}s, "
+        f"Competing {len(active)}-node race started ({target_desc}, combined mean={mean_interval}s, "
         f"per-node rate={rate_per_node:.3f}/s)...",
         flush=True,
     )
@@ -328,7 +439,8 @@ def mine_compete(active, blocks, seed, mean_interval, address):
         proc.stdin.write("GO\n")
         proc.stdin.flush()
 
-    done_ev.wait(timeout=max(60, blocks * mean_interval * 4))
+    wait_limit = duration_s if duration_s else max(60, blocks * mean_interval * 4)
+    done_ev.wait(timeout=wait_limit)
     for proc in procs.values():
         try:
             proc.stdin.write("STOP\n")
@@ -370,11 +482,13 @@ def main():
     parser.add_argument("run_id", help="Unique run identifier for metrics.sqlite")
     parser.add_argument("--origin", default="node1", help="Mining origin node or 'all' (default: node1)")
     parser.add_argument("--compete", action="store_true", help="Run 4 independent competing miner loops (allows stale forks)")
-    parser.add_argument("--blocks", type=int, default=50, help="Number of blocks to mine (default: 50)")
+    parser.add_argument("--blocks", type=int, default=50, help="Number of blocks to mine when --duration is 0 (default: 50)")
+    parser.add_argument("--duration", type=float, default=0.0, help="Wall-clock run duration in seconds (overrides --blocks when > 0)")
     parser.add_argument("--seed", type=int, default=7, help="RNG seed for block and tx schedules")
     parser.add_argument("--mean-interval", type=float, default=1.0, help="Mean block interval in seconds")
     parser.add_argument("--tx-rate", type=float, default=0.0, help="Mean transactions/sec across all nodes (0=empty)")
     parser.add_argument("--tx-type", choices=ALL_ADDR_TYPES, default="mixed", help="Transaction address profile")
+    parser.add_argument("--tx-schedule", choices=("steady", "wave"), default="steady", help="Tx load profile across run time")
     parser.add_argument("--clock-gate-ms", type=float, default=2.5, help="Max clock offset/dispersion in ms")
     parser.add_argument("--address", default=DEFAULT_ADDR, help="Regtest mining address (defaults to per-node miner wallets)")
     args = parser.parse_args()
@@ -385,34 +499,47 @@ def main():
     if eff_origin != "all" and eff_origin not in active:
         parser.error(f"--origin must be 'all' or one of: {', '.join(active)}")
 
-    print(f"=== Pre-flight checks for {args.run_id} (origin={eff_origin}, compete={args.compete}) ===", flush=True)
+    duration_s = float(args.duration) if args.duration and args.duration > 0 else None
+    expected_s = duration_s if duration_s else (args.blocks * args.mean_interval)
+    sample_interval_s = max(2.0, min(10.0, round(expected_s / 50.0, 1)))
+
+    mode_desc = f"duration={duration_s:.0f}s" if duration_s else f"blocks={args.blocks}"
+    print(f"=== Pre-flight checks for {args.run_id} (origin={eff_origin}, compete={args.compete}, {mode_desc}, schedule={args.tx_schedule}) ===", flush=True)
     check_mesh()
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
     tx_gen = None
     if args.tx_rate > 0:
-        tx_gen = TxGenerator(active, args.tx_rate, addr_type=args.tx_type, seed=args.seed + 2000)
+        tx_gen = TxGenerator(
+            active, args.tx_rate, addr_type=args.tx_type, seed=args.seed + 2000,
+            schedule=args.tx_schedule, duration_s=expected_s,
+        )
 
+    sampler = SnapshotSampler(active, interval_s=sample_interval_s)
     local_proc, remote_pids = start_probes(active)
     block_origins = {}
     fork_rows = []
     tx_summary = None
+    snapshot_rows = []
     try:
+        sampler.start()
         if tx_gen:
             tx_gen.start()
         if args.compete:
             block_origins, fork_rows = mine_compete(
-                active, args.blocks, args.seed, args.mean_interval, args.address
+                active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
             )
         else:
             block_origins, fork_rows = mine_batch(
-                eff_origin, active, args.blocks, args.seed, args.mean_interval, args.address
+                eff_origin, active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
             )
     finally:
         if tx_gen:
             tx_summary = tx_gen.stop()
             print(f"TxGenerator summary: {tx_summary}", flush=True)
+        snapshot_rows = sampler.stop()
+        print(f"Captured {len(snapshot_rows)} live node snapshots (every {sample_interval_s}s)", flush=True)
         stop_probes(active, local_proc, remote_pids)
 
     print("=== Post-flight checks ===", flush=True)
@@ -434,6 +561,7 @@ def main():
     tmp_origins = None
     tmp_forks = None
     tmp_meta = None
+    tmp_snaps = None
     try:
         if eff_origin == "all":
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
@@ -445,9 +573,17 @@ def main():
                 json.dump(fork_rows, ff)
                 tmp_forks = ff.name
             agg_cmd.extend(["--forks-json", tmp_forks])
+        if snapshot_rows:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as sf:
+                json.dump(snapshot_rows, sf)
+                tmp_snaps = sf.name
+            agg_cmd.extend(["--snapshots-json", tmp_snaps])
         run_meta = {
+            "duration_s": duration_s,
             "tx_type": args.tx_type,
             "tx_rate": args.tx_rate,
+            "tx_schedule": args.tx_schedule,
+            "sample_interval_s": sample_interval_s,
             "compete": bool(args.compete),
             "clock_gate_ms": args.clock_gate_ms,
             "tx_summary": tx_summary,
@@ -462,6 +598,8 @@ def main():
             Path(tmp_origins).unlink(missing_ok=True)
         if tmp_forks:
             Path(tmp_forks).unlink(missing_ok=True)
+        if tmp_snaps:
+            Path(tmp_snaps).unlink(missing_ok=True)
         if tmp_meta:
             Path(tmp_meta).unlink(missing_ok=True)
 

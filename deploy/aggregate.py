@@ -105,6 +105,21 @@ def setup_db(conn):
         PRIMARY KEY (block_id, run_id)
     )
     """)
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS node_snapshots (
+        ts_ns INTEGER NOT NULL,
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        height INTEGER,
+        mempool_txs INTEGER,
+        mempool_bytes INTEGER,
+        mempool_minfee REAL,
+        peers INTEGER,
+        avg_ping_ms REAL,
+        chrony_offset_ms REAL,
+        PRIMARY KEY (ts_ns, run_id, node_id)
+    )
+    """)
     conn.commit()
 
 
@@ -176,7 +191,7 @@ def fetch_logs():
             print(f"Warning: Failed to fetch log from {node_id} ({ip}): {res.stderr.decode().strip()}")
 
 
-def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None, fork_rows=None, run_meta=None):
+def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=None, fork_rows=None, run_meta=None, snapshots=None):
     conn = sqlite3.connect(DB_PATH)
     setup_db(conn)
     cur = conn.cursor()
@@ -217,6 +232,23 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=Non
         for r in (fork_rows or [])
     ]
 
+    snap_tuples = [
+        (
+            int(s["ts_ns"]),
+            run_id,
+            s["node_id"],
+            s.get("height"),
+            s.get("mempool_txs"),
+            s.get("mempool_bytes"),
+            s.get("mempool_minfee"),
+            s.get("peers"),
+            s.get("avg_ping_ms"),
+            s.get("chrony_offset_ms"),
+        )
+        for s in (snapshots or [])
+        if s.get("ts_ns") is not None and s.get("node_id")
+    ]
+
     cur.executemany("INSERT OR REPLACE INTO block_events VALUES (?, ?, ?, ?, ?, ?)", block_rows)
     cur.executemany("INSERT OR REPLACE INTO tx_events VALUES (?, ?, ?, ?, ?, ?)", tx_rows)
     cur.executemany("INSERT OR REPLACE INTO block_stats VALUES (?, ?, ?, ?, ?, ?, ?)", stats_rows)
@@ -224,6 +256,8 @@ def ingest(run_id, origin=None, seed=None, mean_interval=None, block_origins=Non
         cur.executemany("INSERT OR REPLACE INTO block_origins VALUES (?, ?, ?)", origin_rows)
     if f_tuples:
         cur.executemany("INSERT OR REPLACE INTO fork_blocks VALUES (?, ?, ?, ?, ?, ?, ?)", f_tuples)
+    if snap_tuples:
+        cur.executemany("INSERT OR REPLACE INTO node_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", snap_tuples)
     cur.execute(
         "INSERT OR REPLACE INTO runs (run_id, origin_node, seed, mean_interval_s, git_revision, meta_json) VALUES (?, ?, ?, ?, ?, ?)",
         (run_id, origin, seed, mean_interval, git_revision(), json.dumps(run_meta) if run_meta else None),
@@ -304,6 +338,7 @@ def main():
     parser.add_argument("--origin", help="Mining origin node (e.g. node1, or 'all' with --block-origins-json)")
     parser.add_argument("--block-origins-json", help="JSON mapping {block_hash: miner_node}")
     parser.add_argument("--forks-json", help="JSON list of accepted/unaccepted fork block records")
+    parser.add_argument("--snapshots-json", help="JSON list of periodic node mempool/health snapshots")
     parser.add_argument("--meta-json", help="JSON object of run configuration and tx summary")
     parser.add_argument("--seed", type=int, help="Random seed used for block schedule")
     parser.add_argument("--mean-interval", type=float, help="Mean block interval in seconds")
@@ -320,6 +355,11 @@ def main():
         with open(args.forks_json, "r") as f:
             fork_rows = json.load(f)
 
+    snapshots = None
+    if args.snapshots_json:
+        with open(args.snapshots_json, "r") as f:
+            snapshots = json.load(f)
+
     run_meta = None
     if args.meta_json:
         with open(args.meta_json, "r") as f:
@@ -335,6 +375,7 @@ def main():
         block_origins=block_origins,
         fork_rows=fork_rows,
         run_meta=run_meta,
+        snapshots=snapshots,
     )
 
 

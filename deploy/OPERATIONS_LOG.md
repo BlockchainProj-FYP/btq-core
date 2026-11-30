@@ -384,6 +384,19 @@ private configuration out of Git.
   - `python3 -m py_compile deploy/run_telemetry.py` exited `0`.
   - `.venv/bin/python deploy/run_telemetry.py E1_k6_stress_s11 --compete --blocks 30 --seed 11 --mean-interval 0.7 --tx-rate 40 --tx-type mixed --clock-gate-ms 2.5`: passed pre/post `chronyc` across `node1`–`node6` (`sys <= 0.0113 ms`, `Normal`); emitted `1,001` txs (`200` chained, `0` errors; `fee_sat_vb` `min=1.52`, `p50=11.76`, `max=74.86`); mined `31` blocks (`28` accepted across `node1`–`node6`, `3` stale `valid-fork` blocks on `node3`, `node4`, `node5` = `9.68%` stale rate); ingested `168` `block_events` (`28 × 6`), `10,945` `tx_events` (`0` gaps, `hashtx` $p_{50} = 50.947\text{ ms}$), and `31` `block_stats` (`Avg Tx: 37.87`, `Avg Size: 9,434.1 B`, `Avg Weight: 85,880.9 WU`, `Max Weight: 651,091 WU`); `run-replay` confirmed `31.2722 BTQ` moved across `1,069` txs and all `30` directed node pairs.
 
+---
+
+### Checkpoint: Variable-Duration Telemetry (`--duration`), Snapshot Sampling & Time-Series Congestion Graphs
+- **Problem / Goal:** Fixed block-count runs could not sample mid-run mempool congestion over a user-defined wall-clock window `X`, and sharing a single ZMQ socket in `probe.py` introduced `hashtx` head-of-line queuing skew under high tx bursts.
+- **Changes Made:**
+  1. Split `deploy/probe.py` into dedicated background ZMQ threads (`28332` `hashblock`, `28333` `hashtx`) with `RCVHWM=0` and clean `SIGTERM` handling.
+  2. Added `--duration` (arbitrary seconds), `--tx-schedule steady|wave` (`0.25×` warmup → `1.6×` burst → `0.20×` drain), and parallel `SnapshotSampler` (`getblockchaininfo`, `getmempoolinfo`, `getpeerinfo`, `chronyc`) in `deploy/run_telemetry.py` + `deploy/tx_workload.py`.
+  3. Added `node_snapshots` table and `--snapshots-json` ingestion in `deploy/aggregate.py`, plus `cmd_run_timeseries()` in `deploy/cluster_inspect.py` emitting aligned snapshots, exact-time blocks, and adaptive time buckets.
+  4. Added `GET /api/experiments/runs/:runId/timeseries` + `--duration`/`--tx-schedule` validation in `btq-dashboard/server/server.js`, `Duration (s)` / `Schedule` controls & presets in `TestRunner.jsx`, and `TimeSeriesSvgPanel` (3 synced charts: Mempool Sawtooth, Block Weight & Tx/s, Latency Over Time) in `Charts.jsx` + `Analytics.jsx`.
+- **Verification:**
+  - `python3 -m py_compile` passed on all 5 updated Python files; `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`205ms`), and `sudo systemctl restart btq-dashboard.service` succeeded.
+  - `.venv/bin/python deploy/run_telemetry.py E1_k6_wave_120s --duration 120 --compete --mean-interval 2.0 --tx-rate 40 --tx-type mixed --tx-schedule wave --seed 19 --clock-gate-ms 2.5`: `2,244` txs emitted (`752` chained, `0` errors), `64` Poisson blocks mined (`Avg Tx: 38.31`, `Avg Weight: 89,537.9 WU`, `Max: 654,699 WU`), `190` snapshot rows (`38` intervals, peak `321` mempool txs / `41.94 KB`, `max_chrony <= 0.0047 ms`), `384` block ZMQ events, and `25,225` tx ZMQ events (`0` gaps; `hashtx` $p_{50} = 16.029\text{ ms}$, $p_{95} = 64.530\text{ ms}$). Verified HTTP `200` on `/api/experiments/runs/E1_k6_wave_120s/timeseries?fresh=1` (`duration_s=145.92`, `bucket_s=5`, `snapshots=38`, `blocks=64`, `buckets=30`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
