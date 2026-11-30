@@ -85,6 +85,38 @@ def has_block_origins(cur, run_id):
     return row is not None
 
 
+def fetch_first_seen_deltas(cur, run_id):
+    if has_block_origins(cur, run_id):
+        raw = cur.execute(
+            """
+            SELECT b.block_id, b.node_id, b.t_ns, o.origin_node
+            FROM block_events b
+            LEFT JOIN block_origins o ON b.block_id = o.block_id AND b.run_id = o.run_id
+            WHERE b.run_id = ?
+            ORDER BY b.block_id ASC, b.t_ns ASC, b.node_id ASC
+            """,
+            (run_id,),
+        ).fetchall()
+    else:
+        raw = [
+            (bid, nid, t_ns, None)
+            for bid, nid, t_ns in cur.execute(
+                "SELECT block_id, node_id, t_ns FROM block_events WHERE run_id = ? ORDER BY block_id ASC, t_ns ASC, node_id ASC",
+                (run_id,),
+            ).fetchall()
+        ]
+    by_block = {}
+    for bid, nid, t_ns, orig in raw:
+        by_block.setdefault(bid, []).append((nid, t_ns, orig))
+    out = []
+    for bid, obs in by_block.items():
+        first_node, min_t, _ = obs[0]
+        for nid, t_ns, orig in obs:
+            out.append((bid, nid, (t_ns - min_t) / 1e6, orig, first_node))
+    out.sort(key=lambda r: r[2])
+    return out
+
+
 def fetch_deltas(cur, run_id, origin=None):
     if origin == "per-block":
         query = """
@@ -235,14 +267,22 @@ def fetch_block_stats_map(cur, run_id):
     }
 
 
-def collect_delta_breakdown(cur, run_id, origin_override=None):
+def collect_delta_breakdown(cur, run_id, origin_override=None, anchor="auto"):
     stored_origin = get_run_origin(cur, run_id, override=origin_override)
-    if not origin_override and (stored_origin == "all" or (stored_origin is None and has_block_origins(cur, run_id))):
-        anchor_mode = "per-block"
+    use_first_seen = False
+    if origin_override:
+        anchor_mode = origin_override
+    elif anchor == "origin":
+        if stored_origin == "all" or (stored_origin is None and has_block_origins(cur, run_id)):
+            anchor_mode = "per-block"
+        else:
+            anchor_mode = stored_origin
+    elif anchor == "first-seen" or stored_origin in (None, "all"):
+        use_first_seen = True
+        anchor_mode = "MIN(t_ns)"
     else:
         anchor_mode = stored_origin
 
-    rows = fetch_deltas(cur, run_id, origin=anchor_mode)
     by_node = {}
     lan_deltas = []
     wan_deltas = []
@@ -250,22 +290,40 @@ def collect_delta_breakdown(cur, run_id, origin_override=None):
     miner_counts = {}
     per_block = {}
 
-    for block_id, node, delta, block_origin in rows:
-        by_node.setdefault(node, []).append(delta)
-        blk = per_block.setdefault(block_id, {"block_id": block_id, "origin": block_origin, "arrivals": {}})
-        blk["arrivals"][node] = round(delta, 3)
-        if block_origin:
-            if node == block_origin:
+    if use_first_seen:
+        rows = fetch_first_seen_deltas(cur, run_id)
+        for block_id, node, delta, block_origin, first_node in rows:
+            by_node.setdefault(node, []).append(delta)
+            blk = per_block.setdefault(block_id, {"block_id": block_id, "origin": block_origin or first_node, "first_seen": first_node, "arrivals": {}})
+            blk["arrivals"][node] = round(delta, 3)
+            if block_origin and node == block_origin:
                 miner_counts[node] = miner_counts.get(node, 0) + 1
-            else:
+            if node != first_node:
                 non_origin_deltas.append(delta)
-                if node in TENANCY and block_origin in TENANCY:
-                    if TENANCY[node] == TENANCY[block_origin]:
+                if node in TENANCY and first_node in TENANCY:
+                    if TENANCY[node] == TENANCY[first_node]:
                         lan_deltas.append(delta)
                     else:
                         wan_deltas.append(delta)
-        elif delta > 0.05:
-            non_origin_deltas.append(delta)
+        rows = [(bid, n, d, orig) for bid, n, d, orig, _ in rows]
+    else:
+        rows = fetch_deltas(cur, run_id, origin=anchor_mode)
+        for block_id, node, delta, block_origin in rows:
+            by_node.setdefault(node, []).append(delta)
+            blk = per_block.setdefault(block_id, {"block_id": block_id, "origin": block_origin, "arrivals": {}})
+            blk["arrivals"][node] = round(delta, 3)
+            if block_origin:
+                if node == block_origin:
+                    miner_counts[node] = miner_counts.get(node, 0) + 1
+                else:
+                    non_origin_deltas.append(delta)
+                    if node in TENANCY and block_origin in TENANCY:
+                        if TENANCY[node] == TENANCY[block_origin]:
+                            lan_deltas.append(delta)
+                        else:
+                            wan_deltas.append(delta)
+            elif delta > 0.05:
+                non_origin_deltas.append(delta)
 
     return {
         "anchor": anchor_mode or "MIN(t_ns)",
@@ -384,10 +442,10 @@ def list_runs(as_json=False):
         )
 
 
-def build_report(run_id="E0_baseline", origin_override=None):
+def build_report(run_id="E0_baseline", origin_override=None, anchor="auto"):
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    breakdown = collect_delta_breakdown(cur, run_id, origin_override=origin_override)
+    breakdown = collect_delta_breakdown(cur, run_id, origin_override=origin_override, anchor=anchor)
     rows = breakdown["rows"]
     tx_summary = fetch_tx_summary(cur, run_id)
     stats_summary = fetch_block_stats_summary(cur, run_id)
@@ -477,8 +535,8 @@ def print_distribution(title, stats):
     print(f"  Max Delay   : {stats['max_ms']:.3f} ms")
 
 
-def analyze(run_id="E0_baseline", origin_override=None, as_json=False):
-    report = build_report(run_id, origin_override=origin_override)
+def analyze(run_id="E0_baseline", origin_override=None, as_json=False, anchor="auto"):
+    report = build_report(run_id, origin_override=origin_override, anchor=anchor)
     if not report:
         if as_json:
             print(json.dumps({"error": f"No records found for run_id '{run_id}'."}))
@@ -634,6 +692,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", nargs="?", default="E0_baseline", help="Run ID to analyze")
     parser.add_argument("--origin", help="Override mining origin node (e.g. node1)")
+    parser.add_argument("--anchor", choices=("auto", "first-seen", "origin"), default="auto", help="Reference timestamp anchor (auto uses MIN(t_ns) for multi-miner runs)")
     parser.add_argument("--list-runs", action="store_true", help="List all runs in metrics.sqlite")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     parser.add_argument(
@@ -649,7 +708,7 @@ def main():
     elif args.pair:
         analyze_pair(args.pair[0], args.pair[1], as_json=args.json)
     else:
-        analyze(args.run_id, origin_override=args.origin, as_json=args.json)
+        analyze(args.run_id, origin_override=args.origin, as_json=args.json, anchor=args.anchor)
 
 
 if __name__ == "__main__":

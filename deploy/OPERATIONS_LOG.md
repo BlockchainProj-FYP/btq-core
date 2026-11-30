@@ -426,6 +426,18 @@ private configuration out of Git.
   - `.venv/bin/python -u deploy/run_telemetry.py E1_k6_sat_wave_90s --origin all --compete --duration 90 --mean-interval 7.5 --tx-rate 175 --tx-type mixed --tx-schedule wave --presign --seed 55`: pre-signed `16,235` txs in `8.0 s` (`sign p50=4.374 ms`, `p95=8.971 ms`, `3.577 ms/in`); broadcast `14,680` txs (`0` errors, `0` chained); mined `19` competing blocks (`16` accepted, `3` stale = `15.79%`; `Avg Tx: 760.89`, `Avg Size: 206,803.7 B`, `Avg Weight: 1,716,416.2 WU`, `Max Weight: 3,995,407 WU`); quorum-filtered snapshots peaked at **`2,244` mempool txs / `327.4 KB`** (`69.6 s`); `hashtx` trickle $p_{50}$ climbed to `10,491.9 ms` and `WAN` block $p_{95}$ reached `12,127.6 ms`; `[bench]` captured `104` block connects (`125,969` txins, verify $p_{50} = 5.76\text{ ms}$ / `0.0162 ms/txin`, connect $p_{50} = 14.12\text{ ms}$).
   - `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`211ms`), `sudo systemctl restart btq-dashboard.service`, dashboard timeseries HTTP `200`, and `mesh_check.py` `PASS` across `node1`–`node6` (height `1,336`) all passed.
 
+---
+
+### Checkpoint: Non-Negative `MIN(t_ns)` First-Seen Anchoring for Multi-Miner Runs & Bar Order Fix
+- **Problem / Diagnosis:** Under heavy block saturation (`E1_k6_sat_wave_90s`) and competing miners, `btqd`'s `BlockConnected` (`NotifyTransaction` over `block->vtx`) + wallet signal queue delayed the mining origin's local `hashblock` ZMQ emission behind peers receiving compact blocks over TCP, yielding negative origin-anchored medians (`WAN p50 = -148.68 ms`, `LAN p50 = -467.66 ms`). Additionally, `CrossRunBarSvg` in `Charts.jsx` filtered `getVal(r) > 0`, hiding runs with negative/missing metrics and changing X-axis order per metric; `Analytics.jsx` also accessed `tsData.meta?.extra` before `tsData` resolved.
+- **Changes Made:**
+  1. `deploy/analyze_baseline.py`: Added `fetch_first_seen_deltas()` and `--anchor {auto,first-seen,origin}` (`auto` anchors `origin=all` multi-miner runs at per-block `MIN(t_ns)` while preserving `origin_node` metadata and keeping single-origin `E0` runs and `--pair` skew cancellation unchanged).
+  2. `deploy/cluster_inspect.py`: Updated `cmd_run_timeseries()` so multi-miner (`meta_origin=None`) runs compute block transit and `LAN`/`WAN` classification relative to the first-seen `MIN(t_ns)` node per block.
+  3. `Frontend`: Guarded `tsData?.meta` (`Analytics.jsx`) and removed `> 0` filtering from `CrossRunBarSvg` (`Charts.jsx`) so every metric preserves identical run ordering with `E1_k6_sat_wave_90s` first.
+- **Verification:**
+  - `python3 -m py_compile deploy/analyze_baseline.py deploy/cluster_inspect.py` passed.
+  - `analyze_baseline.py E1_k6_sat_wave_90s` reported `anchor=MIN(t_ns)` with non-negative latencies (`WAN p50=393.642 ms`, `LAN p50=961.966 ms`, `WAN p95=12,136.984 ms`); `E1_k6_wave_fix_60s` reported `WAN p50=61.933 ms`; `--pair E0_v2_s7_fwd E0_v2_s7_rev` remained `16.574 ms`; `/api/experiments/runs/E1_k6_sat_wave_90s/timeseries?fresh=1` returned clean positive buckets (`WAN p50` climbing `73.87 → 2,668.83 ms`, `WAN p95` `166.26 → 19,806.38 ms`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

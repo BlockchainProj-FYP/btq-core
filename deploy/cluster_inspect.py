@@ -742,17 +742,20 @@ def cmd_run_timeseries(run_id):
         fk = forks.get(bid)
         bs = stats.get(bid, {})
         orig = (fk.get("origin_node") if fk else None) or origins.get(bid) or meta_origin
-        anchor_t = times.get(orig) if orig and orig in times else (min(times.values()) if times else None)
-        if anchor_t is None:
+        if meta_origin and meta_origin in times:
+            anchor_node, anchor_t = meta_origin, times[meta_origin]
+        elif times:
+            anchor_node, anchor_t = min(times.items(), key=lambda kv: (kv[1], kv[0]))
+        else:
             continue
         t_s = round((anchor_t - t_min_ns) / 1e9, 2)
         wan_d, lan_d = [], []
         for nid, t_ns in times.items():
-            if orig and nid == orig:
+            if nid == anchor_node:
                 continue
             d_ms = (t_ns - anchor_t) / 1e6
-            if orig and nid in tenancy and orig in tenancy:
-                (lan_d if tenancy[nid] == tenancy[orig] else wan_d).append(d_ms)
+            if anchor_node in tenancy and nid in tenancy:
+                (lan_d if tenancy[nid] == tenancy[anchor_node] else wan_d).append(d_ms)
             else:
                 wan_d.append(d_ms)
         block_pts.append({
