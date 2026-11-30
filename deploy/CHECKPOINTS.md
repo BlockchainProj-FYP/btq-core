@@ -6,13 +6,13 @@ Do not include credentials, private keys, wallet data, or raw node config.
 
 ## Current checkpoint
 
-**Completed task:** Added a rightmost `Size` (bytes `B`) column to `TxFlowTable.jsx` so every transaction inside a clicked block on the Mining, Blocks, and Run Visualizer pages displays its serialized byte size (`tx.size B`).
+**Completed task:** Onboarded `node5` (`139.185.54.59`, `instance-drp`) and `node6` (`139.185.60.229`, `instance-drp2`, `DRP` Dubai tenancy) into a full 6-node ($K_6$) mesh running `BTQ Core version v0.6.0` (`source_tree=b6d4887fc3d7`), updated `deploy/` scripts and `Frontend` dashboard/SVGs for 6 nodes across 3 tenancies (`hussain`, `abyaan`, `drp`), and verified live parity.
 
-**Evidence:** `oxlint` (`0` errors), `vite build` (`209ms`), `sudo systemctl restart btq-dashboard.service`, and `GET /api/blocks/height/857` verified (`tx0_size=169`, `tx1_size=339`).
+**Evidence:** Both `node5` and `node6` built from `BlockchainProj-FYP/btq-core` `master`, locked to OCI NTP `169.254.169.254` (`RMS <= 0.038 ms`), opened/saved `TCP 19444` rules across `node1`–`node6`, and synced to `height=883`; `deploy/mesh_check.py` returned `PASS` (`unique_peers=5` on all 6 nodes); `btq-dashboard.service` restarted with `/api/cluster/status` (`pass=true`, 6 nodes), `/api/cluster/peers` (`30/30` connected edges), and `POST /api/rpc` on `node5`/`node6` returning `883`.
 
-**Scope of this result:** Inspecting any block across `Mining`, `Blocks`, or `Run Visualizer` immediately reveals per-transaction byte sizes right alongside script types (`bech32`, `bech32m`, `p2mr`, etc.) without needing to expand individual transactions.
+**Scope of this result:** All 6 VMs across 3 OCI tenancies (`hussain` Dubai-A, `abyaan` Mumbai, `drp` Dubai-B) form an active full-mesh $K_6$ testbed ready for multi-region `E1` (`mixed`) vs. `E2` (`p2mr`) experiments.
 
-**Next task:** Fund `p2mr` UTXOs (`tx_workload.py setup --addr-type p2mr`) and run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites on `v0.6.0`.
+**Next task:** Fund role/P2MR UTXOs across the 6-node mesh (`tx_workload.py setup --addr-type mixed` and `--addr-type p2mr`) and run matched multi-seed Condition E1 (`mixed`) vs. Condition E2 (`p2mr`) suites on `v0.6.0`.
 
 **Open issue:** None blocking. VM 84-initiated TCP `19444` toward `node3`/`node4` times out, which is non-blocking because `node3`/`node4` outbound connections maintain the full mesh; the planning-draft RPC password item was closed per operator.
 
@@ -53,6 +53,7 @@ Do not include credentials, private keys, wallet data, or raw node config.
 | Run Visualizer & Money-Flow Explorer | Added `runs.meta_json` persistence (`aggregate.py`/`run_telemetry.py`), `cluster_inspect.py run-replay`, `/api/experiments/runs/:runId/replay`, `MoneyFlowSvg`, and interactive block/tx replay in `Analytics.jsx`. | Verified `run-replay` + dashboard endpoints on `E1_compete_smoke` (`25` blocks, `3` stale `valid-fork`, `5.2362` BTQ moved) and `E1_congestion_clean` (`8` blocks, `613` txs, `16.4977` BTQ moved, `12` edges); `oxlint` `0` errors, `vite build` ok. |
 | Transaction Studio P2MR `toAddress` trim & input fallback notice | Trimmed `toAddress` in `server.js`/`TxStudio.jsx`, fixed `Object.keys(result.outputs)` count (`0 out` bug), and added fallback warning when spending classical inputs into a P2MR output. | Created `p2mr` addr on `node3/retail_modern`; dry-run with whitespace-padded `toAddress` returned `246 B / 144 vB / 2301 WU`; `oxlint` `0` errors, `vite build` ok. |
 | Block tx byte-size column (`TxFlowTable.jsx`) | Added rightmost `Size` (`B`) column to `TxFlowTable` across Mining, Blocks, and Run Visualizer block views. | `oxlint` `0` errors, `vite build` (`209ms`), `btq-dashboard.service` restarted, `/api/blocks/height/857` verified (`169 B` / `339 B`). |
+| 6-node ($K_6$) expansion (`node5` & `node6`) | Provisioned `node5`/`node6` (`v0.6.0`, `chrony` `169.254.169.254`, `TCP 19444`, `btqd.service`), updated `addressing.yaml`/`deploy/`/`Frontend` for 6 nodes across 3 tenancies, and verified mesh + dashboard. | `mesh_check.py` `PASS` (`node1`–`node6` at `height=883`, `unique_peers=5` each); dashboard `/api/cluster/status` `6/6 PASS`, `/api/cluster/peers` `30/30` edges. |
 
 ## Update after the next task
 

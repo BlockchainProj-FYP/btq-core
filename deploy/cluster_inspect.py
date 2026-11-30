@@ -502,7 +502,10 @@ def cmd_run_replay(run_id):
     for bid in all_bids:
         fk = forks.get(bid)
         bs = stats.get(bid, {})
-        origin_node = (fk.get("origin_node") if fk else None) or origins.get(bid) or (meta_row["origin_node"] if meta_row and meta_row.get("origin_node") in ("node1", "node2", "node3", "node4") else None)
+        meta_origin = meta_row.get("origin_node") if meta_row else None
+        if meta_origin in (None, "", "all"):
+            meta_origin = None
+        origin_node = (fk.get("origin_node") if fk else None) or origins.get(bid) or meta_origin
         times = by_block_times.get(bid, {})
         anchor_t = times.get(origin_node) if origin_node and origin_node in times else (min(times.values()) if times else None)
         arrivals = {n: round((t - anchor_t) / 1e6, 3) for n, t in times.items()} if anchor_t is not None else {}

@@ -12,12 +12,28 @@ import sys
 DB_PATH = "metrics.sqlite"
 LOG_DIR = "/tmp/experiment_logs"
 CLI_PATH = "/home/ubuntu/btq-core/src/btq-cli"
+INVENTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "addressing.yaml")
 
-REMOTE_NODES = {
-    "node2": "84.235.244.35",
-    "node3": "130.210.56.76",
-    "node4": "132.226.188.199",
-}
+
+def load_remote_nodes():
+    try:
+        import yaml
+        with open(INVENTORY_PATH) as f:
+            inv = yaml.safe_load(f) or {}
+        return {
+            n: v["public_ip"]
+            for n, v in (inv.get("nodes") or {}).items()
+            if n != "node1" and v.get("status") == "active" and v.get("public_ip")
+        }
+    except Exception:
+        return {
+            "node2": "84.235.244.35",
+            "node3": "130.210.56.76",
+            "node4": "132.226.188.199",
+        }
+
+
+REMOTE_NODES = load_remote_nodes()
 
 
 def setup_db(conn):

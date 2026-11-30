@@ -362,6 +362,19 @@ private configuration out of Git.
 - **Changes Made:** Trimmed `toAddress` in `btq-dashboard/server/server.js` and `TxStudio.jsx`, fixed `Object.keys(result.outputs)` counting, displayed actual input script kinds on the preview badge, and added a warning banner when a `p2mr` dry-run/broadcast spends classical inputs.
 - **Verification:** `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`203ms`), `sudo systemctl restart btq-dashboard.service`, and `POST /api/testbed/tx/create` dry-run with whitespace-padded `qcrt1z...` `toAddress` succeeded (`size=246`, `vsize=144`, `weight=2301`).
 
+---
+
+### Checkpoint: 6-Node ($K_6$) Mesh Expansion (`node5` & `node6`, `DRP` Tenancy)
+- **Problem / Goal:** Expand the 4-node (`node1`–`node4`) testbed to 6 nodes using two newly provisioned Oracle Cloud ARM64 Ubuntu 22.04 VMs (`139.185.54.59` as `node5`, `139.185.60.229` as `node6` in `me-dubai-1` `gTTy` tenancy).
+- **Changes Made:**
+  1. Installed `chrony` (configured `/etc/chrony/sources.d/oci-local.sources` -> `169.254.169.254`), `iptables-persistent`, and `python3-venv` on `node5`/`node6`, and added/saved `TCP 19444` host firewall rules across `node1`–`node6`.
+  2. Switched `node5`/`node6` git remotes from `btq-ag/btq-core` (`v0.5.0-testnet`) to `https://github.com/BlockchainProj-FYP/btq-core.git` (`master`), installed `.venv` dependencies, and compiled `btqd` and `btq-cli` (`BTQ Core version v0.6.0`, `source_tree=b6d4887fc3d7`).
+  3. Backed up old Sep 7 `~/.btq` data to `~/.btq.sep7.bak`, generated fresh mode-`0600` `~/.btq/btq.conf` configs via `deploy/render_conf.py`, installed `deploy/systemd/btqd.service`, initialized role/miner wallets (`retail_modern`, `exchange_hot`/`legacy_svc`, `miner`), and added `node5`/`node6` `addnode=` peers to `node1`–`node4`.
+  4. Updated `deploy/addressing.yaml` (`owner: DRP`), made `deploy/aggregate.py` (`REMOTE_NODES`) and `deploy/analyze_baseline.py` (`TENANCY`) read inventory dynamically, added `node5`/`node6` to `ROLE_HOSTS` in `deploy/tx_workload.py`, generalized `deploy/cluster_inspect.py`, and expanded `Frontend` (`server.js`, node pickers, and `K6` hexagon SVGs in `Charts.jsx`).
+- **Verification:**
+  - `deploy/mesh_check.py` returned `PASS` across `node1`–`node6` (`height=883`, `hash=1a3f5f7f6cdb389c7d785d951af288a67e9bc69e35ea2a512a2551281d236c34`, `unique_peers=5`, `source_tree=b6d4887fc3d7`, `BTQ Core version v0.6.0`).
+  - `node --check server.js`, `npm run lint` (`0` errors), `npm run build` (`208ms`), and `sudo systemctl restart btq-dashboard.service` succeeded; `/api/cluster/status?fresh=1` returned `pass=true` (`6` nodes, `leap=Normal`, `clk <= 0.0382 ms`), `/api/cluster/peers?fresh=1` reported `30/30` connected directed links, and `POST /api/rpc` on `node5` and `node6` returned `883`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

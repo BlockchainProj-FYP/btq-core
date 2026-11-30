@@ -4,17 +4,36 @@
 import argparse
 import json
 import math
+import os
 import sqlite3
 import sys
 
 DB_PATH = "metrics.sqlite"
+INVENTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "addressing.yaml")
 
-TENANCY = {
-    "node1": "hussain",
-    "node2": "hussain",
-    "node3": "abyaan",
-    "node4": "abyaan",
-}
+
+def load_tenancy():
+    base = {
+        "node1": "hussain",
+        "node2": "hussain",
+        "node3": "abyaan",
+        "node4": "abyaan",
+        "node5": "drp",
+        "node6": "drp",
+    }
+    try:
+        import yaml
+        with open(INVENTORY_PATH) as f:
+            inv = yaml.safe_load(f) or {}
+        for n, v in (inv.get("nodes") or {}).items():
+            if v.get("owner"):
+                base[n] = str(v["owner"]).lower()
+    except Exception:
+        pass
+    return base
+
+
+TENANCY = load_tenancy()
 
 
 def percentile(data, pct):

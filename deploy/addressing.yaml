@@ -34,18 +34,18 @@ nodes:
     rpc_tunnel_port: 18504
     status: active
   node5:
-    owner: TBD
-    public_ip: null
-    ssh_host: null
+    owner: DRP
+    public_ip: 139.185.54.59
+    ssh_host: ubuntu@139.185.54.59
     p2p_port: 19444
     rpc_port: 18443
     rpc_tunnel_port: 18505
-    status: planned
+    status: active
   node6:
-    owner: TBD
-    public_ip: null
-    ssh_host: null
+    owner: DRP
+    public_ip: 139.185.60.229
+    ssh_host: ubuntu@139.185.60.229
     p2p_port: 19444
     rpc_port: 18443
     rpc_tunnel_port: 18506
-    status: planned
+    status: active

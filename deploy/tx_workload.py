@@ -23,14 +23,14 @@ MODERN_TYPES = ("bech32", "bech32m")
 LEGACY_TYPES = ("p2sh-segwit", "legacy")
 ALL_ADDR_TYPES = ("mixed", "bech32", "bech32m", "p2sh-segwit", "legacy", "p2mr")
 
-# Unequal role placement across the 4-VM mesh:
-# - retail_modern runs on every VM
-# - exchange_hot concentrates batching & consolidation on node1 and node3
-# - legacy_svc sits on node2 and node4
+# Unequal role placement across the multi-tenancy mesh:
+# - retail_modern runs on every active VM
+# - exchange_hot concentrates batching & consolidation on node1, node3, node5
+# - legacy_svc sits on node2, node4, node6
 ROLE_HOSTS = {
-    "retail_modern": ("node1", "node2", "node3", "node4"),
-    "exchange_hot": ("node1", "node3"),
-    "legacy_svc": ("node2", "node4"),
+    "retail_modern": ("node1", "node2", "node3", "node4", "node5", "node6"),
+    "exchange_hot": ("node1", "node3", "node5"),
+    "legacy_svc": ("node2", "node4", "node6"),
 }
 
 # Heavy-tailed UTXO denominations (BTQ) kept above Dilithium5 fee floors.
