@@ -438,6 +438,15 @@ private configuration out of Git.
   - `python3 -m py_compile deploy/analyze_baseline.py deploy/cluster_inspect.py` passed.
   - `analyze_baseline.py E1_k6_sat_wave_90s` reported `anchor=MIN(t_ns)` with non-negative latencies (`WAN p50=393.642 ms`, `LAN p50=961.966 ms`, `WAN p95=12,136.984 ms`); `E1_k6_wave_fix_60s` reported `WAN p50=61.933 ms`; `--pair E0_v2_s7_fwd E0_v2_s7_rev` remained `16.574 ms`; `/api/experiments/runs/E1_k6_sat_wave_90s/timeseries?fresh=1` returned clean positive buckets (`WAN p50` climbing `73.87 → 2,668.83 ms`, `WAN p95` `166.26 → 19,806.38 ms`).
 
+---
+
+### Checkpoint: 5-Minute (`300s`) Saturated Classical Wave Run (`E1_k6_sat_wave_300s`)
+- **Goal / Setup:** Validate long-horizon (`300s`) mempool buildup and cooldown drain within existing confirmed UTXO inventory under `blockmaxweight=3996000`, and fix single-block pre-flight clearing in `deploy/run_telemetry.py` when residual mempool exceeds one `3,996k WU` block.
+- **Changes Made:** Updated `deploy/run_telemetry.py` to loop `generatetoaddress 1` (up to `8` blocks) until `getmempoolinfo.size == 0` and wait for cluster tip agreement before launching probes.
+- **Verification:**
+  - `.venv/bin/python -u deploy/run_telemetry.py E1_k6_sat_wave_300s --origin all --compete --duration 300 --mean-interval 18.0 --tx-rate 68 --tx-type mixed --tx-schedule wave --presign --seed 77`: cleared `2,591` + `857` leftover txs pre-flight; pre-signed `20,619` txs (`25,549` inputs) in `11.6 s` (`sign p50=4.438 ms`, `p95=7.962 ms`); broadcast `17,515` txs (`2` minor `min relay fee` rounding rejects); mined `18` competing blocks (`17` accepted, `1` stale = `5.56%`; `Max Weight: 3,995,423 WU`); captured `54` quorum snapshot intervals (`264` node rows) peaking at **`4,638` mempool txs (`639.65 KB`)** at `221.5 s` before draining cleanly; `hashtx` `p50` climbed `~2.28 s → 79.95 s → 2.27 s`; `WAN` block `p50` climbed `61.5–95.7 ms` (warmup) → **`4,593.0 ms`** (burst) → `286.7 ms` (cooldown) (`WAN p95 = 7,209.7 ms` overall); `[bench]` recorded `103` block connects (`137,650` txins, verify `p50=4.15 ms` = `0.0116 ms/txin`, connect `p50=15.19 ms`). Note: ZMQ scheduler flush for pre-flight blocks `#1337/#1338` and `~20s` UTXO pre-sign ran after `start_probes`, adding an initial `0–33s` prelude before `t_gen=0`.
+  - `mesh_check.py` returned `PASS` across `node1`–`node6` (height `1,355`, `unique_peers=5`) and `/api/experiments/runs/E1_k6_sat_wave_300s/timeseries?fresh=1` returned HTTP `200`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

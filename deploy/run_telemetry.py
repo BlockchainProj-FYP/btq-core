@@ -582,11 +582,22 @@ def main():
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
-    mp_info = json.loads(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getmempoolinfo"))
-    if int(mp_info.get("size") or 0) > 0:
-        print(f"Clearing {mp_info['size']} leftover mempool txs before starting probes...", flush=True)
+    for clr_i in range(8):
+        mp_info = json.loads(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getmempoolinfo"))
+        mp_sz = int(mp_info.get("size") or 0)
+        if mp_sz <= 0:
+            if clr_i > 0:
+                tip = run_node("node1", active["node1"], f"{CLI_PATH} -regtest getbestblockhash")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if all(run_node(n, nd, f"{CLI_PATH} -regtest getbestblockhash") == tip for n, nd in active.items()):
+                        break
+                    time.sleep(0.25)
+                time.sleep(0.5)
+            break
+        print(f"Clearing {mp_sz} leftover mempool txs (block {clr_i + 1}) before starting probes...", flush=True)
         run_node("node1", active["node1"], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(args.address)}")
-        time.sleep(1.0)
+        time.sleep(0.5)
 
     tx_gen = None
     if args.tx_rate > 0:
