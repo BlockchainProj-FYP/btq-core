@@ -447,6 +447,17 @@ private configuration out of Git.
   - `.venv/bin/python -u deploy/run_telemetry.py E1_k6_sat_wave_300s --origin all --compete --duration 300 --mean-interval 18.0 --tx-rate 68 --tx-type mixed --tx-schedule wave --presign --seed 77`: cleared `2,591` + `857` leftover txs pre-flight; pre-signed `20,619` txs (`25,549` inputs) in `11.6 s` (`sign p50=4.438 ms`, `p95=7.962 ms`); broadcast `17,515` txs (`2` minor `min relay fee` rounding rejects); mined `18` competing blocks (`17` accepted, `1` stale = `5.56%`; `Max Weight: 3,995,423 WU`); captured `54` quorum snapshot intervals (`264` node rows) peaking at **`4,638` mempool txs (`639.65 KB`)** at `221.5 s` before draining cleanly; `hashtx` `p50` climbed `~2.28 s → 79.95 s → 2.27 s`; `WAN` block `p50` climbed `61.5–95.7 ms` (warmup) → **`4,593.0 ms`** (burst) → `286.7 ms` (cooldown) (`WAN p95 = 7,209.7 ms` overall); `[bench]` recorded `103` block connects (`137,650` txins, verify `p50=4.15 ms` = `0.0116 ms/txin`, connect `p50=15.19 ms`). Note: ZMQ scheduler flush for pre-flight blocks `#1337/#1338` and `~20s` UTXO pre-sign ran after `start_probes`, adding an initial `0–33s` prelude before `t_gen=0`.
   - `mesh_check.py` returned `PASS` across `node1`–`node6` (height `1,355`, `unique_peers=5`) and `/api/experiments/runs/E1_k6_sat_wave_300s/timeseries?fresh=1` returned HTTP `200`.
 
+---
+
+### Checkpoint: Dashboard UI Simplification & 6-Node Observatory Redesign (`Frontend`)
+- **Problem / Goal:** The dashboard had 11 top-level sidebar routes, 7 analytics sub-tabs, stale `K4` / `4-VM` labels, and admin RPC tools mixed directly alongside core research views, making first-time navigation cluttered.
+- **Changes Made:**
+  1. `App.jsx` & `index.css`: Simplified primary sidebar to **Network** (`/`), **Results** (`/analytics`), and **Run Test** (`/tests`), moved administrative/node pages (`Mempool`, `Mesh Matrix`, `Create Tx`, `Role Wallets`, `Mine Blocks`, `Blocks & Parity`, `RPC Console`, `Addresses`) into a collapsible **Dev Tools** group (hiding `Target RPC Node` outside `Tools`), and added a topbar `? Guide` link (`/guide`) combining `HowItWorks` (`K6`-updated) and `TutorialDeck`; deleted orphaned `Peers.jsx` and `Landing.jsx`.
+  2. `Overview.jsx`: Built an observatory hero banner (`BTQ Core v0.6.0`, `BIP-360/BIP-361`, `blockmaxweight=3,996,000 WU`), `E0 → E1 → E2` Experiment Ladder cards, live 6-node KPIs (`6/6 PASS`, `peers/5`, chain tip, mempool load, recorded runs), interactive `K6` geo-topology map, latest telemetry snapshot, and 6-VM regional health cards.
+  3. `Analytics.jsx` & `Charts.jsx`: Added **Baseline 1 · E0** and **Baseline 2 · E1** quick-option cards directly above an unfiltered latest-first run feed (`CrossRunBarSvg` horizontally scrollable beyond 16 runs), defaulted Run Spotlight directly to **Time Series**, and merged sub-tabs into **Time Series**, **Compare Runs** (including Paired Skew Cancel), and **Inspect & Raw Data** (with tables collapsed inside `<details>`).
+  4. `TestRunner.jsx`: Highlighted 4 scenario cards and 4 primary inputs (`Run Name`, `Duration`/`Blocks`, `Tx Rate`, `Poisson Block Mean`), collapsing secondary options into **Advanced Options** and auto-enabling `--presign` when `txRate > 60`.
+- **Verification:** `oxlint` passed (`0` errors, `26` pre-existing warnings), `vite build` succeeded (`47 modules`, `283ms`), `btq-dashboard.service` restarted (`active`), and `/` + `/api/experiments/runs` returned HTTP `200`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
