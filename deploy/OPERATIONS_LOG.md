@@ -458,6 +458,18 @@ private configuration out of Git.
   4. `TestRunner.jsx`: Highlighted 4 scenario cards and 4 primary inputs (`Run Name`, `Duration`/`Blocks`, `Tx Rate`, `Poisson Block Mean`), collapsing secondary options into **Advanced Options** and auto-enabling `--presign` when `txRate > 60`.
 - **Verification:** `oxlint` passed (`0` errors, `26` pre-existing warnings), `vite build` succeeded (`47 modules`, `283ms`), `btq-dashboard.service` restarted (`active`), and `/` + `/api/experiments/runs` returned HTTP `200`.
 
+---
+
+### Checkpoint: Pre-Sign `prepare()` Split & Second 5-Minute Saturated Wave Run (`E1_k6_sat_wave_300s_v2`)
+- **Problem / Diagnosis:** In `E1_k6_sat_wave_300s`, pre-flight mempool clearing (`0.5s` wait) left `btqd`'s async ZMQ scheduler flushing clearing blocks at `t=0–4s`, while `TxGenerator.start()` ran `~20s` of UTXO scanning and pre-signing *after* `start_probes()`, creating a `0–33s` left-edge prelude on the charts.
+- **Changes Made:**
+  1. `deploy/tx_workload.py`: Added `TxGenerator.prepare()` (UTXO scan, fresh destination pools, `--presign` signing workers, and persistent `SENDRAW_WORKER_SCRIPT` handshake) separated from `TxGenerator.start()` (thread dispatch at `t=0`), preserving direct-`start()` compatibility.
+  2. `deploy/run_telemetry.py`: Added a `2.5s` post-clearing ZMQ settle delay after pre-flight clearing blocks converge, and called `tx_gen.prepare()` before `start_probes(active)` so probes start cleanly with `tx_gen.start()`.
+- **Verification:**
+  - `python3 -m py_compile deploy/tx_workload.py deploy/run_telemetry.py` passed (`exit 0`).
+  - `.venv/bin/python -u deploy/run_telemetry.py E1_k6_sat_wave_300s_v2 --origin all --compete --duration 300 --mean-interval 15.0 --tx-rate 78 --tx-type mixed --tx-schedule wave --presign --seed 88`: cleared `740` leftover txs on `node1` before probes started; pre-signed `22,277/31,019` txs in `15.8s` (`sign p50=4.439 ms`, `p95=8.151 ms`) before `start_probes`; broadcast `18,975` txs (`8` minor `min relay fee` rejects, `fee p50=12.0 sat/vB`); mined `19` competing blocks (`19` accepted, `0` stale `0.00%`; `20` total blocks `h=1357–1376` ingested into `metrics.sqlite`, `Avg Weight: 2,312,184.8 WU`, `Max: 3,995,436 WU`); quorum snapshots captured `54` intervals (`264` rows, peaking at `2,471` avg / `2,800` max mempool txs and `328.26 KB` avg at `192.9s`); `anchor=MIN(t_ns)` yielded `WAN p50=332.093 ms`, `p95=2,505.092 ms`, `max=4,607.027 ms`, `LAN p50=398.472 ms`, `hashtx p50=7,155.207 ms` (`80,587` samples, `63` gaps); `[bench]` captured `120` block connects (`173,362` txins, `verify p50=6.55 ms` = `0.0125 ms/txin`, `connect p50=21.23 ms`). Note: because pre-flight clearing only checked `node1`'s mempool, peer nodes started with `1,435.8` avg (`1,795` max) residual mempool txs at `t=0.3s`, which drained over `h=1357–1358` before the `55s+` saturated wave.
+  - `mesh_check.py` returned `PASS` across `node1`–`node6` (`height=1376`, `hash=5be585bf8faad861663cc8cb9d992560ff9de180248b30983e45dcf6871d0f49`, `unique_peers=5`); restarted `btq-dashboard.service` (`active`) and confirmed `/api/experiments/runs/E1_k6_sat_wave_300s_v2/timeseries` returns HTTP `200` (`20` blocks, `54` snapshots).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

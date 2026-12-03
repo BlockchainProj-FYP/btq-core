@@ -736,6 +736,8 @@ class TxGenerator:
         self.addr_owner = {}
         self.presigned_queues = {}
         self.presign_meta = {}
+        self._shares = None
+        self._prepared = False
         self.sent = 0
         self.chained_used = 0
         self.errors = 0
@@ -853,7 +855,10 @@ class TxGenerator:
             print(f"Warning: {host} presign skipped {sign_errs} specs", flush=True)
         return host, signed_items
 
-    def start(self):
+    def prepare(self):
+        """Scan UTXOs, allocate fresh destination pools, pre-sign txs, and warm remote SSH workers."""
+        if self._prepared:
+            return
         out_weights = self.profile["output_address_weights"] if self.addr_type == "mixed" else {self.addr_type: 1.0}
         out_types = list(out_weights.keys())
         out_probs = list(out_weights.values())
@@ -893,6 +898,7 @@ class TxGenerator:
             raise RuntimeError(f"No confirmed {self.addr_type} UTXOs; run tx_workload.py setup")
 
         shares = self._compute_host_shares()
+        self._shares = shares
         if self.presign:
             t_ps0 = time.monotonic()
             expected_s = self.duration_s or 60.0
@@ -941,7 +947,13 @@ class TxGenerator:
                 f"{len(self.nodes)} workers): pools={counts}",
                 flush=True,
             )
+        self._prepared = True
 
+    def start(self):
+        if not self._prepared:
+            self.prepare()
+
+        shares = self._shares or self._compute_host_shares()
         self.start_mono = time.monotonic()
         target_fn = self._run_host_presigned if self.presign else self._run_host
         for idx, h in enumerate(self.nodes):

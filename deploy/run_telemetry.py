@@ -593,7 +593,8 @@ def main():
                     if all(run_node(n, nd, f"{CLI_PATH} -regtest getbestblockhash") == tip for n, nd in active.items()):
                         break
                     time.sleep(0.25)
-                time.sleep(0.5)
+                # Let async ZMQ CScheduler queues flush pre-flight clearing blocks before starting probes.
+                time.sleep(2.5)
             break
         print(f"Clearing {mp_sz} leftover mempool txs (block {clr_i + 1}) before starting probes...", flush=True)
         run_node("node1", active["node1"], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(args.address)}")
@@ -605,6 +606,7 @@ def main():
             active, args.tx_rate, addr_type=args.tx_type, seed=args.seed + 2000,
             schedule=args.tx_schedule, duration_s=expected_s, presign=args.presign,
         )
+        tx_gen.prepare()
 
     sampler = SnapshotSampler(active, interval_s=sample_interval_s)
     local_proc, remote_pids = start_probes(active)
@@ -615,10 +617,10 @@ def main():
     run_start_utc = None
     run_end_utc = None
     try:
-        if tx_gen:
-            tx_gen.start()
         run_start_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         sampler.start()
+        if tx_gen:
+            tx_gen.start()
         if args.compete:
             block_origins, fork_rows = mine_compete(
                 active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
