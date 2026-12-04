@@ -61,13 +61,18 @@ while not stop_ev.is_set():
     try:
         out = subprocess.check_output(
             [cli, "-regtest", "-rpcwallet=miner", "generatetoaddress", "1", addr],
-            text=True, stderr=subprocess.PIPE, timeout=15,
+            text=True, stderr=subprocess.PIPE, timeout=60,
         )
         bhash = json.loads(out)[0]
-        hdr = json.loads(subprocess.check_output(
-            [cli, "-regtest", "getblockheader", bhash], text=True, timeout=5
-        ))
-        print(json.dumps({"node": node, "hash": bhash, "height": hdr.get("height")}), flush=True)
+        height = None
+        try:
+            hdr = json.loads(subprocess.check_output(
+                [cli, "-regtest", "getblockheader", bhash], text=True, timeout=15
+            ))
+            height = hdr.get("height")
+        except Exception:
+            height = None
+        print(json.dumps({"node": node, "hash": bhash, "height": height}), flush=True)
     except Exception as exc:
         print(json.dumps({"node": node, "error": str(exc)}), flush=True)
 """
@@ -365,7 +370,46 @@ def collect_bench_verify(active, start_utc, end_utc):
     }
 
 
-def collect_fork_report(active, start_height, block_origins, mined_records):
+def resolve_block_origin_from_coinbase(active, bhash, candidate_nodes, addr_to_node):
+    """Identify which node mined a block by reading its coinbase payout address."""
+    coinbase_addr = None
+    for holder in candidate_nodes:
+        try:
+            blk = json.loads(run_node(holder, active[holder], f"{CLI_PATH} -regtest getblock {bhash} 2", timeout=15))
+            vouts = (blk.get("tx") or [{}])[0].get("vout") or []
+            for v in vouts:
+                addr = (v.get("scriptPubKey") or {}).get("address")
+                if addr:
+                    coinbase_addr = addr
+                    break
+            if coinbase_addr:
+                break
+        except Exception:
+            continue
+    if not coinbase_addr:
+        return None
+    if coinbase_addr in addr_to_node:
+        return addr_to_node[coinbase_addr]
+
+    def check_ismine(item):
+        name, node = item
+        try:
+            info = json.loads(run_node(name, node, f"{CLI_PATH} -regtest -rpcwallet=miner getaddressinfo {shlex.quote(coinbase_addr)}", timeout=10))
+            if info.get("ismine"):
+                return name
+        except Exception:
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
+        for res in pool.map(check_ismine, active.items()):
+            if res:
+                addr_to_node[coinbase_addr] = res
+                return res
+    return None
+
+
+def collect_fork_report(active, start_height, block_origins, mined_records, miner_addrs=None):
     end_height = int(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getblockcount"))
     canonical = {}
     for h in range(start_height + 1, end_height + 1):
@@ -395,6 +439,27 @@ def collect_fork_report(active, start_height, block_origins, mined_records):
         except Exception:
             pass
 
+    # Backfill any block missed by a compete worker (e.g., RPC delay/shutdown race)
+    addr_to_node = {addr: n for n, addr in (miner_addrs or {}).items()}
+    missing_hashes = list(dict.fromkeys(
+        [bh for bh in canonical if bh not in block_origins]
+        + [
+            bh for bh, info in tips_by_hash.items()
+            if bh not in block_origins and (info.get("height") or 0) > start_height
+        ]
+    ))
+    backfilled = {}
+    for bh in missing_hashes:
+        cands = ["node1"] + [n for n in active if n != "node1"] if bh in canonical else (
+            tips_by_hash.get(bh, {}).get("seen_on") or list(active.keys())
+        )
+        owner = resolve_block_origin_from_coinbase(active, bh, cands, addr_to_node)
+        if owner:
+            block_origins[bh] = owner
+            backfilled[bh[:12]] = owner
+    if backfilled:
+        print(f"Backfilled origin for {len(backfilled)} block(s) via coinbase ownership: {backfilled}", flush=True)
+
     height_by_hash = {r["hash"]: r.get("height") for r in mined_records if r.get("hash")}
     fork_rows = []
     seen_hashes = set()
@@ -418,7 +483,7 @@ def collect_fork_report(active, start_height, block_origins, mined_records):
             "branchlen": branchlen,
             "status": status,
             "origin_node": origin_node,
-            "seen_on_nodes": tip_info.get("seen_on") or [origin_node],
+            "seen_on_nodes": tip_info.get("seen_on") or ([origin_node] if origin_node else []),
         })
 
     for bhash, tip_info in tips_by_hash.items():
@@ -483,6 +548,7 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
             except json.JSONDecodeError:
                 continue
             if rec.get("error"):
+                print(f"Warning: compete worker ({rec.get('node')}) error: {rec['error']}", flush=True)
                 continue
             with lock:
                 records.append(rec)
@@ -522,7 +588,7 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
             pass
     for proc in procs.values():
         try:
-            proc.wait(timeout=8)
+            proc.wait(timeout=25)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -542,11 +608,62 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
         records.append({"node": "node1", "hash": tie_hash, "height": None})
         time.sleep(1.0)
 
-    fork_rows = collect_fork_report(active, start_height, block_origins, records)
+    fork_rows = collect_fork_report(active, start_height, block_origins, records, miner_addrs=miner_addrs)
     accepted = sum(1 for r in fork_rows if r["status"] == "active")
     unaccepted = sum(1 for r in fork_rows if r["status"] != "active")
     print(f"Competition complete: mined={len(fork_rows)}, accepted={accepted}, unaccepted(fork)={unaccepted}", flush=True)
     return block_origins, fork_rows
+
+
+def clear_cluster_mempool(active, address, max_blocks=16):
+    """Mine clearing blocks until every active node reports an empty mempool and matching tip."""
+    def _mp_sizes():
+        def one(item):
+            n, nd = item
+            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getmempoolinfo", timeout=10))
+            return n, int(info.get("size") or 0)
+
+        with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
+            return dict(pool.map(one, active.items()))
+
+    def _tips_match(expected_tip):
+        def one(item):
+            n, nd = item
+            return run_node(n, nd, f"{CLI_PATH} -regtest getbestblockhash", timeout=10)
+
+        with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
+            return all(t == expected_tip for t in pool.map(one, active.items()))
+
+    cleared = 0
+    for _ in range(max_blocks):
+        sizes = _mp_sizes()
+        nonzero = {n: s for n, s in sorted(sizes.items()) if s > 0}
+        if not nonzero:
+            if cleared > 0:
+                # Let async ZMQ CScheduler queues flush clearing blocks before starting probes.
+                time.sleep(2.5)
+                sizes = _mp_sizes()
+                nonzero = {n: s for n, s in sorted(sizes.items()) if s > 0}
+                if nonzero:
+                    continue
+            print(f"Pre-flight cluster mempools verified empty (0 txs across {len(active)} nodes; cleared_blocks={cleared}).", flush=True)
+            return cleared
+
+        target = max(nonzero, key=nonzero.get)
+        cleared += 1
+        print(f"Clearing leftover mempool across cluster {nonzero} via {target} (block {cleared})...", flush=True)
+        tip = json.loads(run_node(target, active[target], f"{CLI_PATH} -regtest generatetoaddress 1 {shlex.quote(address)}", timeout=30))[0]
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if _tips_match(tip):
+                break
+            time.sleep(0.25)
+
+    final_sizes = _mp_sizes()
+    remaining = {n: s for n, s in sorted(final_sizes.items()) if s > 0}
+    if remaining:
+        raise RuntimeError(f"Cluster mempools non-empty after {max_blocks} clearing blocks: {remaining}")
+    return cleared
 
 
 def main():
@@ -582,23 +699,7 @@ def main():
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
-    for clr_i in range(8):
-        mp_info = json.loads(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getmempoolinfo"))
-        mp_sz = int(mp_info.get("size") or 0)
-        if mp_sz <= 0:
-            if clr_i > 0:
-                tip = run_node("node1", active["node1"], f"{CLI_PATH} -regtest getbestblockhash")
-                deadline = time.monotonic() + 15
-                while time.monotonic() < deadline:
-                    if all(run_node(n, nd, f"{CLI_PATH} -regtest getbestblockhash") == tip for n, nd in active.items()):
-                        break
-                    time.sleep(0.25)
-                # Let async ZMQ CScheduler queues flush pre-flight clearing blocks before starting probes.
-                time.sleep(2.5)
-            break
-        print(f"Clearing {mp_sz} leftover mempool txs (block {clr_i + 1}) before starting probes...", flush=True)
-        run_node("node1", active["node1"], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(args.address)}")
-        time.sleep(0.5)
+    clear_cluster_mempool(active, args.address)
 
     tx_gen = None
     if args.tx_rate > 0:
