@@ -483,6 +483,17 @@ private configuration out of Git.
   - `python3 -m py_compile deploy/run_telemetry.py` exited `0`.
   - Live test against `node1–node6`: `clear_cluster_mempool()` cleared `995` txs across all 6 nodes in `1` block and verified `0` txs cluster-wide; `resolve_block_origin_from_coinbase()` attributed `h=1371` cleanly to `node6`; `mesh_check.py` returned `PASS` across `node1–node6` (`height=1377`, `hash=5c2168e9b7b796c293f0a19111788d7bda5aa78815c35b58e6df956bd42d5f22`, `unique_peers=5`).
 
+---
+
+### Checkpoint: Clean 10-Minute (`600s`) Saturated Classical Wave Run (`E1_k6_sat_wave_600s`)
+- **Goal / Setup:** Validate end-to-end cleanliness of the updated telemetry harness (`clear_cluster_mempool()` + expanded RPC timeouts / coinbase backfill) over a full `600s` wave (`--origin all --compete --duration 600 --mean-interval 35.0 --tx-rate 35 --tx-type mixed --tx-schedule wave --presign --seed 99`).
+- **Verification:**
+  - `Pre-flight cluster mempools verified empty (0 txs across 6 nodes; cleared_blocks=0)` and `t=0.31s` began at `2.2` avg txs (`0.37 KB`) with zero pre-run contamination.
+  - Pre-signed `22,786/27,844` txs in `15.5s` (`sign p50=4.407 ms`, `p95=8.335 ms`, `3.820 ms/in`); broadcast `19,526` txs (`1` minor relay-fee reject, `fee p50=12.13 sat/vB`); mined `17` competing blocks (`17/17` accepted, `100%` origin attribution `node1:3, node2:5, node3:1, node4:3, node5:3, node6:2`, `0` stale `0.00%`; `Avg Tx: 1,145.29`, `Avg Size: 292,907.8 B`, `Avg Weight: 2,553,298.4 WU`, `Max: 3,995,389 WU`).
+  - `62` quorum snapshot buckets (`309` rows over `612.41s`, every `10.0s`) tracked clean opening drainage (`0–120s` at `8.0–9.5 tx/s`), sustained wave saturation (`120–440s` at `49.4–59.0 tx/s` peaking at **`2,908.6` avg / `3,468` max mempool txs** and `371.72 KB` avg at `420.38s`), and cool-down drain down to `72.2` txs (`9.45 KB`) at `609.3s`.
+  - `anchor=MIN(t_ns)`: `WAN p50=300.362 ms` (`p95=1,906.145 ms`, `max=3,217.097 ms`, peaking up to `1,051 ms` `p50` / `2,832.9 ms` `p95` during late full-block drain `h=1390–1391`), `LAN p50=371.660 ms`, `hashtx p50=5,102.671 ms` (`19,543` unique txs, `108,605` events, `33` gaps, peaking at `14.94s` in `180–200s`); `[bench]` recorded `102` block connects (`172,312` txins, `verify p50=5.5 ms` = `0.0076 ms/txin`, `connect p50=26.17 ms`, `p95=59.02 ms`).
+  - `mesh_check.py` returned `PASS` across `node1–node6` (`height=1394`, `hash=26405ec1de91aa2b243de5c36de975718e0890d97b8570a53d8bdae075b18d1e`, `unique_peers=5`); `btq-dashboard.service` restarted cleanly with `/api/experiments/runs/E1_k6_sat_wave_600s/timeseries` returning HTTP `200`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed
