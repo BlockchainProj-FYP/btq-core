@@ -17,7 +17,7 @@ import time
 
 import yaml
 
-from tx_workload import ALL_ADDR_TYPES, TxGenerator, ensure_miner_addresses
+from tx_workload import ALL_ADDR_TYPES, TxGenerator, detect_active_wsf, ensure_miner_addresses
 
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = Path(__file__).with_name("addressing.yaml")
@@ -780,7 +780,22 @@ def main():
                 json.dump(snapshot_rows, sf)
                 tmp_snaps = sf.name
             agg_cmd.extend(["--snapshots-json", tmp_snaps])
+        active_wsf = detect_active_wsf()
+        bmw = 3996000 if active_wsf == 4 else 7600000
+        conf_p = Path.home() / ".btq/btq.conf"
+        if conf_p.is_file():
+            for raw in conf_p.read_text().splitlines():
+                s = raw.strip()
+                if s.startswith("blockmaxweight="):
+                    try:
+                        bmw = int(s.split("=", 1)[1].strip())
+                    except ValueError:
+                        pass
+                    break
         run_meta = {
+            "regime": "btc_wsf4" if active_wsf == 4 else "btq_wsf16",
+            "wsf": active_wsf,
+            "blockmaxweight": bmw,
             "duration_s": duration_s,
             "tx_type": args.tx_type,
             "tx_rate": args.tx_rate,

@@ -494,6 +494,19 @@ private configuration out of Git.
   - `anchor=MIN(t_ns)`: `WAN p50=300.362 ms` (`p95=1,906.145 ms`, `max=3,217.097 ms`, peaking up to `1,051 ms` `p50` / `2,832.9 ms` `p95` during late full-block drain `h=1390–1391`), `LAN p50=371.660 ms`, `hashtx p50=5,102.671 ms` (`19,543` unique txs, `108,605` events, `33` gaps, peaking at `14.94s` in `180–200s`); `[bench]` recorded `102` block connects (`172,312` txins, `verify p50=5.5 ms` = `0.0076 ms/txin`, `connect p50=26.17 ms`, `p95=59.02 ms`).
   - `mesh_check.py` returned `PASS` across `node1–node6` (`height=1394`, `hash=26405ec1de91aa2b243de5c36de975718e0890d97b8570a53d8bdae075b18d1e`, `unique_peers=5`); `btq-dashboard.service` restarted cleanly with `/api/experiments/runs/E1_k6_sat_wave_600s/timeseries` returning HTTP `200`.
 
+---
+
+### Checkpoint: Dual-Profile Bitcoin-Parity (`WSF=4`) / BTQ (`WSF=16`) Build & Cluster Switcher
+- **Goal:** Enable direct Bitcoin Mainnet simulation (`WITNESS_SCALE_FACTOR=4`, `4,000,000` max block weight/size, `3,996,000` default block max weight, `101 kvB` ancestor/descendant package caps, `3,600 B` max P2WSH script) across all 6 `aarch64` VMs while preserving the existing `WSF=16` chain (`h=1394`, `52k+` funded UTXOs) untouched and switchable in ~10 seconds.
+- **Changes Made:**
+  1. Preserved existing `WSF=16` `btqd`/`btq-cli` binaries in `/home/ubuntu/btq-profiles/wsf16/` on `node1–node6` and isolated `/home/ubuntu/btq-core-btc` (`git worktree`) with Bitcoin-parity consensus/policy constants (`consensus.h`, `policy.h`, `packages.h` `MAX_PACKAGE_WEIGHT=404000`, and `kernel/mempool_options.h` `DEFAULT_BLOCKSONLY_MAX_MEMPOOL_SIZE_MB >= 5`). Compiled `src/btqd` and `src/btq-cli` and distributed them to `/home/ubuntu/btq-profiles/wsf4/` on `node1–node6`.
+  2. Installed `libdb5.3++` (`arm64`) runtime dependency on `node5` and `node6` (`139.185.54.59`, `139.185.60.229`) after `btqd` (`wsf4`) initially exited with status `127` (`libdb_cxx-5.3.so => not found`).
+  3. Added `deploy/switch_profile.py {btc|btq|status}` to atomically stop `btqd`, preserve/flip `~/.btq/regtest` (`regtest_wsf16` ↔ `regtest_wsf4`) and `src/{btqd,btq-cli}` symlinks, configure `zmqpubhashtxhwm=100000` / `zmqpubhashblockhwm=10000`, restart `btqd.service` across all 6 nodes, nudge P2P peers, and verify `mesh_check.py`.
+  4. Updated `deploy/tx_workload.py` (`detect_active_wsf()`, `WSF=4`-aware `estimate_vbytes()`), `deploy/run_telemetry.py` (`regime`, `wsf`, `blockmaxweight` in `run_meta`), and `deploy/render_conf.py` (higher ZMQ publisher HWM).
+- **Verification:**
+  - `python3 -m py_compile deploy/switch_profile.py deploy/tx_workload.py deploy/run_telemetry.py deploy/render_conf.py` passed.
+  - Full round-trip test passed cleanly: `switch_profile.py btc` (`height=0`, `unique_peers=5`, `mesh_check.py PASS`, `getblocktemplate` confirmed `weightlimit=4000000`, `sizelimit=4000000`) → `switch_profile.py btq` (restored `h=1394`, `26405ec1...`, `mesh_check.py PASS`, role UTXOs intact) → `switch_profile.py btc` (`height=0`, `unique_peers=5`, `mesh_check.py PASS`).
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

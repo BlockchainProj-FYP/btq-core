@@ -365,9 +365,33 @@ def matches_addr_type(utxo, addr_type):
     return kind == addr_type
 
 
-def estimate_vbytes(addr_type, n_in, n_out):
-    per_in = 1250 if addr_type == "p2mr" else 74
-    return 12 + per_in * max(1, n_in) + 36 * max(1, n_out)
+def detect_active_wsf():
+    """Return active cluster WITNESS_SCALE_FACTOR (4 for BTC parity, 16 for BTQ default)."""
+    prof = Path("/home/ubuntu/btq-profiles/active_profile")
+    try:
+        if prof.is_file():
+            val = prof.read_text().strip().lower()
+            if val in ("btc", "wsf4"):
+                return 4
+            if val in ("btq", "wsf16"):
+                return 16
+        btqd_path = Path("/home/ubuntu/btq-core/src/btqd")
+        if btqd_path.is_symlink() and "wsf4" in str(btqd_path.resolve()):
+            return 4
+    except OSError:
+        pass
+    return 16
+
+
+def estimate_vbytes(addr_type, n_in, n_out, wsf=None):
+    eff_wsf = detect_active_wsf() if wsf is None else int(wsf)
+    if addr_type == "p2mr":
+        per_in = 1900 if eff_wsf == 4 else 1250
+        per_out = 40 if eff_wsf == 4 else 36
+    else:
+        per_in = 74
+        per_out = 36
+    return 12 + per_in * max(1, n_in) + per_out * max(1, n_out)
 
 
 def pick_fee_rate(rng, profile):
