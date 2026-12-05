@@ -507,6 +507,25 @@ private configuration out of Git.
   - `python3 -m py_compile deploy/switch_profile.py deploy/tx_workload.py deploy/run_telemetry.py deploy/render_conf.py` passed.
   - Full round-trip test passed cleanly: `switch_profile.py btc` (`height=0`, `unique_peers=5`, `mesh_check.py PASS`, `getblocktemplate` confirmed `weightlimit=4000000`, `sizelimit=4000000`) → `switch_profile.py btq` (restored `h=1394`, `26405ec1...`, `mesh_check.py PASS`, role UTXOs intact) → `switch_profile.py btc` (`height=0`, `unique_peers=5`, `mesh_check.py PASS`).
 
+---
+
+### Checkpoint: Bitcoin-Parity (`WSF=4`, `4 MWU`) Baselines (`BTC_E0` & `BTC_E1`) & High-Load Harness Hardening
+- **Problem / Diagnosis (during initial high-rate `WSF=4` runs):**
+  1. Under `160–168 tx/s` burst waves (`44k–56k` `sendrawtransaction` calls + RPC polling), `btqd`'s default `-rpcworkqueue=16` / `-rpcthreads=4` rejected concurrent RPCs with `"Work queue depth exceeded"`.
+  2. `estimate_vbytes()` understated legacy `1in_1out` / `2in_1out` sizes under `WSF=4`, causing minor `min relay fee not met` rejects (`183 < 188`, `296 < 335`).
+  3. After multi-block `5,000+`-tx restarts, `ensure_wallet()` / `collect_status()` `loadwallet` timed out at `30s` while rescanning SQLite wallets without persisting `load_on_startup=true`.
+  4. Under heavy `~1.35–1.63 MB` block bursts, `node2` lagged 2 blocks behind `4389` while `node1/3/4/5/6` agreed on tip hash, causing `mine_compete()`'s short settle loop (`8s`/`30s`) to trigger an unnecessary tie-breaker block (`4390`) on `node6` (which waited `~72s` on `cs_main` P2P load before connecting, hitting `timeout=30`).
+- **Changes Made:**
+  1. `deploy/render_conf.py` & `deploy/switch_profile.py`: Configured `rpcworkqueue=256` and `rpcthreads=16` alongside `zmqpubhashtxhwm=100000` across `node1–node6`.
+  2. `deploy/tx_workload.py`: Updated classical/legacy `estimate_vbytes()` (`per_in=115`, `per_out=42`), raised `SENDRAW_WORKER_SCRIPT` HTTP timeout (`15s → 30s`), and updated `ensure_wallet()` / `collect_status()` to call `loadwallet <w> true` with `180s` timeout and `60s` `listunspent` timeout.
+  3. `deploy/run_telemetry.py`: Updated `mine_compete()` to invoke `stop_tx_fn()` before tip settlement, wait `90s` (`+60s` when `len(top_hashes) <= 1` at `max_h`), and only mine a tie-breaker (`timeout=120s`) when distinct hashes actually conflict at `max_h`; raised `clear_cluster_mempool()` mining timeout to `120s`.
+- **Verification:**
+  - Mined initial maturity liquidity and funded classical role UTXOs (`85,800` at `--scale 110`, topped up to `--scale 150`, reaching `215,111` confirmed UTXOs across restarts).
+  - **`BTC_E0_paired_fwd` & `BTC_E0_paired_rev` (`25` empty blocks each):** `Avg Weight: 892.0 WU` (`214.0 B` stripped × 4 + 36 witness), `0` ZMQ gaps, `node1 <-> node4` true one-way `p50 = 10.800 ms` (`Est. Skew: +0.425 ms`).
+  - **`BTC_E1_matched_wave_300s` (`300s`, `78 tx/s` wave, `15s` blocks, `seed=88`):** `31,023` pre-signed (`p50=4.066 ms`), `23,011` sent (`3` early relay rejects), `20/20` blocks accepted (`0` stale), `Avg Tx: 1,026.50`, `Avg Weight: 706,292.4 WU` (`Max: 1,883,413 WU` = `47%` of `4 MWU`), `128,612` `hashtx` events (`0` gaps), `first_kb=0.42 KB`, `peak_kb=427.76 KB`, `WAN p50=468.47 ms`, `[bench]` `verify p50=6.99 ms` (`0.0147 ms/txin`).
+  - **`BTC_E1_sat_wave_600s` (`600s`, `78 tx/s` wave, `75s` blocks, `seed=101`):** `61,980` pre-signed (`p50=4.481 ms`), `44,449` sent (`0` errors), `7` blocks (`6` accepted, `1` stale `valid-fork` `5,562 txs` / `1.63 MB` / `3,992,890 WU` = `14.29%`; `Avg Tx: 3,769.71`, `Avg Size: 1,015,065.7 B`, `Avg Weight: 2,541,810.3 WU`, **`Max: 3,992,892 WU` at `6,185` txs / `1.59 MB`**), `155,874` `hashtx` events (`0` gaps), `first_kb=0.57 KB`, peak **`9,727.5` avg / `9,826` max mempool txs (`1,641.29 KB` avg)** at `564.07s`, `[bench]` `37` connects (`210,094` txins, `verify p50=19.55 ms`, `max=322.12 ms`, `connect p50=141.13 ms`).
+  - `mesh_check.py` returned `PASS` at `height=4402` (`hash=646a5b419fc8f4c087c76824e1699b1e4c680e8438a6c772edadae1fe159d290`, `unique_peers=5`), `btq-dashboard.service` restarted cleanly, and `/api/experiments/runs/{BTC_E1_matched_wave_300s,BTC_E1_sat_wave_600s}/timeseries` returned HTTP `200`.
+
 ## How to maintain this log
 
 For each new incident or milestone, record the affected node, observed

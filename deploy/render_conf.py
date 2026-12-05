@@ -53,6 +53,8 @@ def render(node_name, inventory, rpc_user, rpc_password):
         f"rpcuser={rpc_user}", f"rpcpassword={rpc_password}", "",
         "txindex=1", "fallbackfee=0.0001", "logtimemicros=1", "debug=bench",
         "blockmaxweight=3996000",
+        "rpcworkqueue=256",
+        "rpcthreads=16",
         "zmqpubhashblock=tcp://127.0.0.1:28332",
         "zmqpubhashblockhwm=10000",
         "zmqpubhashtx=tcp://127.0.0.1:28333",

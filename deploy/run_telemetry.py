@@ -501,7 +501,7 @@ def collect_fork_report(active, start_height, block_origins, mined_records, mine
     return fork_rows
 
 
-def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
+def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None, stop_tx_fn=None):
     use_local_miners = not address or address == DEFAULT_ADDR
     miner_addrs = ensure_miner_addresses(active) if use_local_miners else {n: address for n in active}
     start_height = int(run_node("node1", active["node1"], f"{CLI_PATH} -regtest getblockcount"))
@@ -595,18 +595,54 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None):
     for t in threads:
         t.join(timeout=2)
 
-    time.sleep(1.5)
-    # Break any remaining equal-work chain split at the final height so nodes converge cleanly
-    for _ in range(3):
-        tips = {run_node(n, nd, f"{CLI_PATH} -regtest getbestblockhash") for n, nd in active.items()}
-        if len(tips) <= 1:
+    if stop_tx_fn:
+        stop_tx_fn()
+
+    def _heights_tips():
+        def one(item):
+            n, nd = item
+            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getblockchaininfo", timeout=15))
+            return n, int(info.get("blocks") or 0), info.get("bestblockhash")
+
+        with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
+            return list(pool.map(one, active.items()))
+
+    # Wait for lagging peers to finish syncing in-flight blocks before checking for a tie split
+    settle_dl = time.monotonic() + 90.0
+    while time.monotonic() < settle_dl:
+        rows = _heights_tips()
+        if len({(h, b) for _, h, b in rows}) <= 1:
             break
-        tie_hash = json.loads(
-            run_node("node1", active["node1"], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(miner_addrs['node1'])}")
-        )[0]
-        block_origins[tie_hash] = "node1"
-        records.append({"node": "node1", "hash": tie_hash, "height": None})
         time.sleep(1.0)
+
+    # Only mine a tie-breaker when >=2 distinct block hashes actually tie at the maximum height
+    for _ in range(3):
+        rows = _heights_tips()
+        if len({(h, b) for _, h, b in rows}) <= 1:
+            break
+        max_h = max(h for _, h, _ in rows)
+        top_hashes = {b for _, h, b in rows if h == max_h}
+        if len(top_hashes) <= 1:
+            # No hash conflict at max_h; wait longer for trailing nodes to catch up
+            catch_dl = time.monotonic() + 60.0
+            while time.monotonic() < catch_dl:
+                c_rows = _heights_tips()
+                if len({(h, b) for _, h, b in c_rows}) <= 1:
+                    break
+                time.sleep(1.0)
+            break
+        leader_name, leader_h, _ = max(rows, key=lambda r: (r[1], r[0]))
+        tie_hash = json.loads(
+            run_node(leader_name, active[leader_name], f"{CLI_PATH} -regtest -rpcwallet=miner generatetoaddress 1 {shlex.quote(miner_addrs[leader_name])}", timeout=120)
+        )[0]
+        block_origins[tie_hash] = leader_name
+        records.append({"node": leader_name, "hash": tie_hash, "height": leader_h + 1})
+        conv_dl = time.monotonic() + 90.0
+        while time.monotonic() < conv_dl:
+            c_rows = _heights_tips()
+            if len({(h, b) for _, h, b in c_rows}) <= 1:
+                break
+            time.sleep(1.0)
 
     fork_rows = collect_fork_report(active, start_height, block_origins, records, miner_addrs=miner_addrs)
     accepted = sum(1 for r in fork_rows if r["status"] == "active")
@@ -652,8 +688,8 @@ def clear_cluster_mempool(active, address, max_blocks=16):
         target = max(nonzero, key=nonzero.get)
         cleared += 1
         print(f"Clearing leftover mempool across cluster {nonzero} via {target} (block {cleared})...", flush=True)
-        tip = json.loads(run_node(target, active[target], f"{CLI_PATH} -regtest generatetoaddress 1 {shlex.quote(address)}", timeout=30))[0]
-        deadline = time.monotonic() + 15
+        tip = json.loads(run_node(target, active[target], f"{CLI_PATH} -regtest generatetoaddress 1 {shlex.quote(address)}", timeout=120))[0]
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if _tips_match(tip):
                 break
@@ -717,6 +753,13 @@ def main():
     snapshot_rows = []
     run_start_utc = None
     run_end_utc = None
+
+    def _stop_tx_once():
+        nonlocal tx_summary
+        if tx_gen and tx_summary is None:
+            tx_summary = tx_gen.stop()
+            print(f"TxGenerator summary: {tx_summary}", flush=True)
+
     try:
         run_start_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         sampler.start()
@@ -724,7 +767,8 @@ def main():
             tx_gen.start()
         if args.compete:
             block_origins, fork_rows = mine_compete(
-                active, args.blocks, args.seed, args.mean_interval, args.address, duration_s=duration_s
+                active, args.blocks, args.seed, args.mean_interval, args.address,
+                duration_s=duration_s, stop_tx_fn=_stop_tx_once,
             )
         else:
             block_origins, fork_rows = mine_batch(
@@ -732,9 +776,8 @@ def main():
             )
     finally:
         run_end_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        _stop_tx_once()
         if tx_gen:
-            tx_summary = tx_gen.stop()
-            print(f"TxGenerator summary: {tx_summary}", flush=True)
             time.sleep(0.5)
         snapshot_rows = sampler.stop()
         print(f"Captured {len(snapshot_rows)} live node snapshots (every {sample_interval_s}s)", flush=True)

@@ -207,7 +207,7 @@ def send_raw(hex_str):
         conn = getattr(LOCAL, "conn", None)
         try:
             if conn is None:
-                conn = http.client.HTTPConnection("127.0.0.1", RPC_PORT, timeout=15)
+                conn = http.client.HTTPConnection("127.0.0.1", RPC_PORT, timeout=30)
                 LOCAL.conn = conn
             conn.request("POST", "/", body=body, headers=headers)
             data = json.loads(conn.getresponse().read().decode())
@@ -327,13 +327,21 @@ def cli_node(name, node, wallet, *args, timeout=30):
 
 
 def ensure_wallet(name, node, wallet):
-    loaded = json.loads(cli_node(name, node, None, "listwallets"))
+    loaded = json.loads(cli_node(name, node, None, "listwallets", timeout=30))
     if wallet in loaded:
         return
     try:
-        cli_node(name, node, None, "loadwallet", wallet)
+        cli_node(name, node, None, "loadwallet", wallet, "true", timeout=180)
     except RuntimeError:
-        cli_node(name, node, None, "createwallet", wallet)
+        loaded_now = json.loads(cli_node(name, node, None, "listwallets", timeout=30))
+        if wallet in loaded_now:
+            return
+        try:
+            cli_node(name, node, None, "createwallet", wallet, timeout=60)
+        except RuntimeError:
+            loaded_after = json.loads(cli_node(name, node, None, "listwallets", timeout=30))
+            if wallet not in loaded_after:
+                raise
 
 
 def batch_new_addresses(name, node, requests):
@@ -388,6 +396,9 @@ def estimate_vbytes(addr_type, n_in, n_out, wsf=None):
     if addr_type == "p2mr":
         per_in = 1900 if eff_wsf == 4 else 1250
         per_out = 40 if eff_wsf == 4 else 36
+    elif addr_type in ("mixed", "legacy", "p2sh-segwit"):
+        per_in = 115
+        per_out = 42
     else:
         per_in = 74
         per_out = 36
@@ -616,11 +627,13 @@ def collect_status():
         try:
             if wallet not in loaded_by_host.get(host, set()):
                 try:
-                    cli_node(host, node, None, "loadwallet", wallet)
+                    cli_node(host, node, None, "loadwallet", wallet, "true", timeout=180)
                 except RuntimeError:
-                    return None
-            winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo"))
-            utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999"))
+                    now_loaded = set(json.loads(cli_node(host, node, None, "listwallets", timeout=30)))
+                    if wallet not in now_loaded:
+                        return None
+            winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo", timeout=60))
+            utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999", timeout=60))
             by_kind = Counter(classify_utxo(u) for u in utxos)
             by_tier = Counter(classify_tier_amount(float(u["amount"])) for u in utxos)
             confirmed_btq = round(sum(float(u["amount"]) for u in utxos), 8)
@@ -892,7 +905,7 @@ class TxGenerator:
             dest_roles = [r for r, hosts in ROLE_HOSTS.items() if host in hosts]
             for role in dest_roles:
                 ensure_wallet(host, node, role)
-                utxos = json.loads(cli_node(host, node, role, "listunspent", "1", "9999999"))
+                utxos = json.loads(cli_node(host, node, role, "listunspent", "1", "9999999", timeout=60))
                 min_amt = 0.003 if self.addr_type == "p2mr" else 0.001
                 eligible = [
                     u for u in utxos

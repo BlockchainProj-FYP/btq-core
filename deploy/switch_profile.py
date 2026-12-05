@@ -71,6 +71,8 @@ conf_path = btq_dir / "btq.conf"
 if conf_path.exists():
     lines = conf_path.read_text().splitlines()
     desired = {
+        "rpcworkqueue": "256",
+        "rpcthreads": "16",
         "zmqpubhashtxhwm": "100000",
         "zmqpubhashblockhwm": "10000",
     }
