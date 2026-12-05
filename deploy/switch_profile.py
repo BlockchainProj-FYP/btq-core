@@ -75,6 +75,8 @@ if conf_path.exists():
         "rpcthreads": "16",
         "zmqpubhashtxhwm": "100000",
         "zmqpubhashblockhwm": "10000",
+        "checkmempool": "0",
+        "checkblockindex": "0",
     }
     if block_max_weight:
         desired["blockmaxweight"] = str(int(block_max_weight))

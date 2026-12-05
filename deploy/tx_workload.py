@@ -344,6 +344,32 @@ def ensure_wallet(name, node, wallet):
                 raise
 
 
+def unload_role_wallets(nodes):
+    """Unload high-UTXO role wallets before live traffic to avoid SQLite fdatasync stalls."""
+    role_names = set(ROLE_HOSTS.keys())
+
+    def _unload_one(name, node):
+        loaded = json.loads(cli_node(name, node, None, "listwallets", timeout=30))
+        unloaded = []
+        for wallet in loaded:
+            if wallet in role_names:
+                cli_node(name, node, None, "unloadwallet", wallet, "false", timeout=120)
+                unloaded.append(wallet)
+        return unloaded
+
+    with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+        futs = {name: pool.submit(_unload_one, name, node) for name, node in nodes.items()}
+        summary = {name: fut.result() for name, fut in futs.items()}
+    total = sum(len(v) for v in summary.values())
+    if total:
+        print(
+            f"Unloaded {total} role wallet(s) before live run: "
+            f"{ {k: v for k, v in summary.items() if v} }",
+            flush=True,
+        )
+    return summary
+
+
 def batch_new_addresses(name, node, requests):
     """requests: list of (wallet, addr_kind, count) -> list of address lists."""
     cmd = f"python3 -c {shlex.quote(BATCH_ADDR_SCRIPT)}"
@@ -632,8 +658,8 @@ def collect_status():
                     now_loaded = set(json.loads(cli_node(host, node, None, "listwallets", timeout=30)))
                     if wallet not in now_loaded:
                         return None
-            winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo", timeout=60))
-            utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999", timeout=60))
+            winfo = json.loads(cli_node(host, node, wallet, "getwalletinfo", timeout=120))
+            utxos = json.loads(cli_node(host, node, wallet, "listunspent", "1", "9999999", timeout=180))
             by_kind = Counter(classify_utxo(u) for u in utxos)
             by_tier = Counter(classify_tier_amount(float(u["amount"])) for u in utxos)
             confirmed_btq = round(sum(float(u["amount"]) for u in utxos), 8)
@@ -905,7 +931,7 @@ class TxGenerator:
             dest_roles = [r for r, hosts in ROLE_HOSTS.items() if host in hosts]
             for role in dest_roles:
                 ensure_wallet(host, node, role)
-                utxos = json.loads(cli_node(host, node, role, "listunspent", "1", "9999999", timeout=60))
+                utxos = json.loads(cli_node(host, node, role, "listunspent", "1", "9999999", timeout=180))
                 min_amt = 0.003 if self.addr_type == "p2mr" else 0.001
                 eligible = [
                     u for u in utxos

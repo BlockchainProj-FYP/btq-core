@@ -17,7 +17,7 @@ import time
 
 import yaml
 
-from tx_workload import ALL_ADDR_TYPES, TxGenerator, detect_active_wsf, ensure_miner_addresses
+from tx_workload import ALL_ADDR_TYPES, TxGenerator, detect_active_wsf, ensure_miner_addresses, unload_role_wallets
 
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = Path(__file__).with_name("addressing.yaml")
@@ -601,23 +601,33 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None, 
     def _heights_tips():
         def one(item):
             n, nd = item
-            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getblockchaininfo", timeout=15))
+            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getblockchaininfo", timeout=30))
             return n, int(info.get("blocks") or 0), info.get("bestblockhash")
 
         with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
             return list(pool.map(one, active.items()))
 
+    def _safe_heights_tips():
+        try:
+            return _heights_tips()
+        except Exception as exc:
+            print(f"Warning: transient tip-poll failure during settle ({exc}); retrying...", flush=True)
+            return None
+
     # Wait for lagging peers to finish syncing in-flight blocks before checking for a tie split
     settle_dl = time.monotonic() + 90.0
     while time.monotonic() < settle_dl:
-        rows = _heights_tips()
-        if len({(h, b) for _, h, b in rows}) <= 1:
+        rows = _safe_heights_tips()
+        if rows and len({(h, b) for _, h, b in rows}) <= 1:
             break
-        time.sleep(1.0)
+        time.sleep(1.5)
 
     # Only mine a tie-breaker when >=2 distinct block hashes actually tie at the maximum height
     for _ in range(3):
-        rows = _heights_tips()
+        rows = _safe_heights_tips()
+        if rows is None:
+            time.sleep(2.0)
+            continue
         if len({(h, b) for _, h, b in rows}) <= 1:
             break
         max_h = max(h for _, h, _ in rows)
@@ -626,10 +636,10 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None, 
             # No hash conflict at max_h; wait longer for trailing nodes to catch up
             catch_dl = time.monotonic() + 60.0
             while time.monotonic() < catch_dl:
-                c_rows = _heights_tips()
-                if len({(h, b) for _, h, b in c_rows}) <= 1:
+                c_rows = _safe_heights_tips()
+                if c_rows and len({(h, b) for _, h, b in c_rows}) <= 1:
                     break
-                time.sleep(1.0)
+                time.sleep(1.5)
             break
         leader_name, leader_h, _ = max(rows, key=lambda r: (r[1], r[0]))
         tie_hash = json.loads(
@@ -639,10 +649,10 @@ def mine_compete(active, blocks, seed, mean_interval, address, duration_s=None, 
         records.append({"node": leader_name, "hash": tie_hash, "height": leader_h + 1})
         conv_dl = time.monotonic() + 90.0
         while time.monotonic() < conv_dl:
-            c_rows = _heights_tips()
-            if len({(h, b) for _, h, b in c_rows}) <= 1:
+            c_rows = _safe_heights_tips()
+            if c_rows and len({(h, b) for _, h, b in c_rows}) <= 1:
                 break
-            time.sleep(1.0)
+            time.sleep(1.5)
 
     fork_rows = collect_fork_report(active, start_height, block_origins, records, miner_addrs=miner_addrs)
     accepted = sum(1 for r in fork_rows if r["status"] == "active")
@@ -656,7 +666,7 @@ def clear_cluster_mempool(active, address, max_blocks=16):
     def _mp_sizes():
         def one(item):
             n, nd = item
-            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getmempoolinfo", timeout=10))
+            info = json.loads(run_node(n, nd, f"{CLI_PATH} -regtest getmempoolinfo", timeout=25))
             return n, int(info.get("size") or 0)
 
         with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
@@ -735,6 +745,7 @@ def main():
     clocks_before = check_clocks(active, args.clock_gate_ms)
     print(f"Clocks before: {clocks_before}", flush=True)
 
+    unload_role_wallets(active)
     clear_cluster_mempool(active, args.address)
 
     tx_gen = None
@@ -744,6 +755,9 @@ def main():
             schedule=args.tx_schedule, duration_s=expected_s, presign=args.presign,
         )
         tx_gen.prepare()
+
+    if args.tx_rate == 0 or args.presign:
+        unload_role_wallets(active)
 
     sampler = SnapshotSampler(active, interval_s=sample_interval_s)
     local_proc, remote_pids = start_probes(active)

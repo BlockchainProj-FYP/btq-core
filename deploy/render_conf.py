@@ -55,6 +55,8 @@ def render(node_name, inventory, rpc_user, rpc_password):
         "blockmaxweight=3996000",
         "rpcworkqueue=256",
         "rpcthreads=16",
+        "checkmempool=0",
+        "checkblockindex=0",
         "zmqpubhashblock=tcp://127.0.0.1:28332",
         "zmqpubhashblockhwm=10000",
         "zmqpubhashtx=tcp://127.0.0.1:28333",
